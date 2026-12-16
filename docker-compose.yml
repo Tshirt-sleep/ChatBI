@@ -1,0 +1,71 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: chatbi
+      POSTGRES_USER: chatbi
+      POSTGRES_PASSWORD: chatbi-local-only
+    ports:
+      - "5432:5432"
+    volumes:
+      - chatbi-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chatbi -d chatbi"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  demo-business-db:
+    image: postgres:16-alpine
+    profiles: ["demo-business"]
+    environment:
+      POSTGRES_DB: chatbi_demo
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DEMO_BUSINESS_ADMIN_PASSWORD:-}
+    ports:
+      - "5433:5432"
+    volumes:
+      - chatbi-demo-business-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d chatbi_demo"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    image: python:3.11-slim
+    working_dir: /app/backend
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://chatbi:chatbi-local-only@db:5432/chatbi
+      DEMO_BUSINESS_DATABASE_URL: ${DEMO_BUSINESS_DATABASE_URL_DOCKER:-}
+      FRONTEND_ORIGIN: http://localhost:5173
+    volumes:
+      - ./backend:/app/backend
+    command: sh -c "pip install -r requirements.txt && alembic upgrade head && python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    image: node:24-alpine
+    working_dir: /app/frontend
+    environment:
+      VITE_API_PROXY_TARGET: http://api:8000
+      VITE_AMAP_KEY: ${VITE_AMAP_KEY:-}
+      AMAP_SECURITY_JS_CODE: ${AMAP_SECURITY_JS_CODE:-}
+    volumes:
+      - ./frontend:/app/frontend
+      - chatbi-node-modules:/app/frontend/node_modules
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api
+
+volumes:
+  chatbi-postgres:
+  chatbi-demo-business-postgres:
+  chatbi-node-modules:

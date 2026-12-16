@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ChatBI Query Plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "metric_ids",
+    "time_range",
+    "comparison",
+    "filters",
+    "group_by",
+    "sort",
+    "limit",
+    "request_detail",
+    "chart_type",
+    "clarifying_question",
+    "reason"
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "query",
+        "clarify",
+        "unsupported"
+      ]
+    },
+    "metric_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 40
+      },
+      "maxItems": 3
+    },
+    "time_range": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "days",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "all",
+                "last_n_days",
+                "custom"
+              ]
+            },
+            "days": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 3650
+            },
+            "start": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date"
+            },
+            "end": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date"
+            }
+          }
+        }
+      ]
+    },
+    "comparison": {
+      "enum": [
+        "none",
+        "previous_period",
+        "previous_year"
+      ]
+    },
+    "filters": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "dimension_id",
+          "operator",
+          "value"
+        ],
+        "properties": {
+          "dimension_id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "operator": {
+            "enum": [
+              "eq",
+              "in"
+            ]
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ],
+                "maxLength": 120
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "minItems": 1,
+                "maxItems": 20
+              }
+            ]
+          }
+        }
+      }
+    },
+    "group_by": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 40
+      },
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "sort": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "metric_id",
+            "direction"
+          ],
+          "properties": {
+            "metric_id": {
+              "type": "string",
+              "maxLength": 40
+            },
+            "direction": {
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 366
+    },
+    "request_detail": {
+      "type": "boolean"
+    },
+    "chart_type": {
+      "enum": [
+        "line",
+        "bar",
+        "table",
+        "metric",
+        "none"
+      ]
+    },
+    "clarifying_question": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 400
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 800
+    }
+  }
+}

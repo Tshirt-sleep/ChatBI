@@ -1,0 +1,24 @@
+from typing import Any
+
+METRICS: list[dict[str, Any]] = [
+    {"key": "sales_amount", "label": "销售额", "group": "经营指标", "kind": "amount", "aliases": ["销售额", "销售金额", "销售总额", "商品销售额", "商品销售金额", "成交金额", "成交总额", "订单销售额", "订单销售金额", "销售额合计", "gross sales", "gross amount", "gross_sales_amount", "sale amount", "sale_amt", "sales_amt", "sales_amount", "order_amount", "order_amt", "total_sales", "total_sale_amount", "total_order_amount", "gmv"]},
+    {"key": "net_sales_amount", "label": "净销售额", "group": "经营指标", "kind": "amount", "aliases": ["净销售额", "净销售金额", "净成交金额", "实收金额", "实付金额", "实际支付金额", "买家实付金额", "支付金额", "付款金额", "买家支付金额", "支付净额", "净收入", "净营收", "net sales", "net_sales", "net_sales_amount", "paid_amount", "pay_amount", "payment_amount", "paid_amt", "pay_amt", "payment_amt", "pay_value", "payment_value", "actual_pay_amount", "buyer_pay", "buyer_pay_amount", "actual_paid_amount", "net_amount", "net_revenue"]},
+    {"key": "order_id", "label": "订单编号", "group": "经营指标", "kind": "identifier", "aliases": ["订单编号", "订单号", "主订单号", "父订单号", "子订单号", "交易编号", "交易号", "交易单号", "销售单号", "订单id", "主订单id", "order id", "orderid", "order number", "order_no", "order_number", "order_sn", "sales_order_id", "master_order_no", "parent_order_no", "sub_order_no", "trade_no", "trade_id", "trade_sn", "parent_order_id", "main_order_id", "ord_id", "ord_no", "ordno", "ordercode"]},
+    {"key": "order_status", "label": "订单状态", "group": "经营指标", "kind": "status", "aliases": ["订单状态", "交易状态", "主订单状态", "订单支付状态", "支付状态", "订单履约状态", "订单状态名称", "order status", "order_status", "order_status_cd", "order_status_name", "trade_status", "trade_state", "pay_status", "order_state"]},
+    {"key": "date", "label": "日期", "group": "经营指标", "kind": "date", "aliases": ["订单日期", "下单日期", "创建日期", "创建时间", "支付日期", "支付时间", "付款时间", "成交日期", "交易时间", "销售日期", "业务日期", "统计日期", "业务日", "日期", "时间", "order date", "order_time", "created_at", "created_time", "pay_time", "payment_time", "trade_time", "sale_date", "business_date", "biz_date", "stat_date", "date"]},
+    {"key": "profit", "label": "利润", "group": "经营指标", "kind": "amount", "aliases": ["利润", "利润金额", "净利润", "毛利", "毛利润", "profit", "net profit", "gross profit", "profit_amount", "profit_amt", "gross_profit"]},
+    {"key": "refund_amount", "label": "退款金额", "group": "经营指标", "kind": "amount", "aliases": ["退款金额", "退款额", "退款总额", "售后退款金额", "退货退款金额", "已退款金额", "refund amount", "refund_amount", "refund_amt", "refunded_amount", "return_amount"]},
+    {"key": "visitor_count", "label": "访客数 / 访问量", "group": "经营指标", "kind": "count", "aliases": ["访客数", "访客人数", "访问人数", "访客量", "访问量", "独立访客", "独立访客数", "uv", "uv_count", "visitor count", "visitor_count", "visitors", "page visitors", "unique_visitors"]},
+    {"key": "goods_cost", "label": "商品成本", "group": "利润计算字段", "kind": "amount", "aliases": ["商品成本", "商品成本金额", "货品成本", "采购成本", "进货成本", "goods cost", "goods_cost", "product_cost", "purchase_cost"]},
+    {"key": "shipping_cost", "label": "物流成本", "group": "利润计算字段", "kind": "amount", "aliases": ["物流成本", "运费成本", "配送成本", "物流费用", "运费", "shipping cost", "shipping_cost", "freight_cost", "delivery_cost"]},
+    {"key": "platform_fee", "label": "平台费用", "group": "利润计算字段", "kind": "amount", "aliases": ["平台费用", "平台服务费", "平台佣金", "交易佣金", "渠道佣金", "佣金", "platform fee", "platform_fee", "commission", "commission_fee"]},
+    {"key": "marketing_cost", "label": "营销费用", "group": "利润计算字段", "kind": "amount", "aliases": ["营销费用", "营销成本", "广告费用", "推广费用", "投放费用", "广告消耗", "marketing cost", "marketing_cost", "advertising_cost", "ad_spend"]},
+    {"key": "region", "label": "区域", "group": "分析维度", "kind": "dimension", "aliases": ["区域", "大区", "地区", "省份", "区域名称", "region", "region_name", "province", "area_name"]},
+    {"key": "channel", "label": "销售渠道", "group": "分析维度", "kind": "dimension", "aliases": ["销售渠道", "渠道名称", "渠道类型", "订单渠道", "来源渠道", "平台名称", "销售平台", "channel", "channel_name", "sales_channel", "source_channel"]},
+    {"key": "category", "label": "商品品类", "group": "分析维度", "kind": "dimension", "aliases": ["商品品类", "商品类别", "产品类别", "品类", "类目", "商品一级类目", "category", "category_name", "product_category", "item_category"]},
+    {"key": "product", "label": "商品名称 / 编码", "group": "分析维度", "kind": "dimension", "aliases": ["商品名称", "产品名称", "商品标题", "产品标题", "商品", "商品编码", "产品编码", "sku", "sku编码", "sku_code", "skuid", "product id", "product_id", "item_code", "item_id", "product code", "product name", "product_name", "item_name", "sku_name"]},
+    {"key": "store", "label": "门店", "group": "分析维度", "kind": "dimension", "aliases": ["门店名称", "门店", "店铺名称", "店铺", "网店名称", "store", "store_name", "shop_name"]},
+    {"key": "store_type", "label": "门店类型", "group": "分析维度", "kind": "dimension", "aliases": ["门店类型", "店铺类型", "门店类别", "store type", "store_type", "shop_type"]},
+    {"key": "customer_type", "label": "客户类型", "group": "分析维度", "kind": "dimension", "aliases": ["客户类型", "用户类型", "客群", "客户分层", "会员类型", "customer type", "customer_type", "user_type", "customer_segment"]},
+]
+

@@ -1,0 +1,6 @@
+-- psql driver: run from any directory with psql -f this file.
+-- Seed is committed before role creation; if role setup is interrupted, rerunning is safe.
+\set ON_ERROR_STOP on
+\ir supabase_ecommerce_demo_seed.sql
+\ir supabase_chatbi_reader_role.psql
+\ir supabase_ecommerce_demo_verify.sql

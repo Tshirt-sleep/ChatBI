@@ -1,0 +1,12 @@
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.32,<1.0
+SQLAlchemy>=2.0,<3.0
+alembic>=1.14,<2.0
+psycopg[binary]>=3.2,<4.0
+pydantic-settings>=2.6,<3.0
+email-validator>=2.2,<3.0
+cryptography>=44.0,<47.0
+pwdlib[argon2]>=0.2,<1.0
+openpyxl>=3.1,<4.0
+sqlglot>=26.0,<28.0
+langgraph>=1.0,<2.0
