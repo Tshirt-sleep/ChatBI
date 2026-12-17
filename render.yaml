@@ -2,7 +2,7 @@ services:
   - type: web
     name: chatbi
     runtime: docker
-    plan: starter
+    plan: free
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /api/health
@@ -13,8 +13,6 @@ services:
         generateValue: true
       - key: COOKIE_SECURE
         value: "true"
-      - key: STORAGE_ROOT
-        value: /var/data/chatbi
       - key: REGISTRATION_MODE
         value: invite_only
       - key: REGISTRATION_INVITE_CODE
@@ -31,14 +29,10 @@ services:
         fromDatabase:
           name: chatbi-db
           property: connectionString
-    disk:
-      name: chatbi-files
-      mountPath: /var/data/chatbi
-      sizeGB: 1
 
 databases:
   - name: chatbi-db
     databaseName: chatbi
     user: chatbi
-    plan: 0.1c-256mb
+    plan: free
     postgresMajorVersion: "16"

@@ -169,7 +169,9 @@ alembic upgrade head
 
 ## 部署
 
-`render.yaml` 和根目录 `Dockerfile` 是 Render 候选部署配置。蓝图暂时保留旧版持久化磁盘声明，以免已有部署误删磁盘；当前 PostgreSQL 问数不读取或写入该磁盘。移除磁盘前应先由部署管理员检查、备份其中的旧上传文件。尚未创建云资源或实际部署。创建付费资源前请在平台核对实时价格、容量和备份限制。生产需要配置 `APP_ENV=production`、`APP_SECRET_KEY`、`DATABASE_URL`、`COOKIE_SECURE=true` 和注册策略变量；AI 与个人 PostgreSQL 凭据加密密钥按需配置。
+`render.yaml` 和根目录 `Dockerfile` 是 Render Blueprint 配置，当前设为免费试部署：Web 服务和应用 PostgreSQL 均使用 Free 计划，不创建持久化磁盘（当前问数流程不使用本地文件存储）。Free Web 服务空闲 15 分钟后会休眠，唤醒通常约需一分钟；Free PostgreSQL 为 1 GB，创建 30 天后到期，过期后有 14 天升级宽限期，之后数据库会被删除且没有备份。因此此配置仅用于短期演示验证，不适合长期生产。Render 每个 workspace 每月共用 750 小时免费实例额度，多个 Free Web 服务会共用该额度。DeepSeek API 用量不包含在 Render 免费额度内，配置 `DEEPSEEK_API_KEY` 后仍可能产生模型供应商费用。
+
+首次创建 Blueprint 时，需在 Render 中配置 `REGISTRATION_INVITE_CODE`、`DATA_SOURCE_ENCRYPTION_SECRET`（至少 32 个字符随机值）、`DEEPSEEK_MODEL`、`DEEPSEEK_API_KEY` 和 `DEMO_BUSINESS_DATABASE_URL`。不配置模型凭据时，应用可以部署，但模型问数不可用；不配置业务库连接时，真实业务数据源不可用。`DATABASE_URL` 由 Blueprint 创建的 Render 应用数据库提供。将已有 Blueprint 同步到 Render 前，先检查 Preview 中的资源变更；本文件不应被用于删除或覆盖其他现有服务及数据库。当前仓库配置变更本身不会创建、升级或删除 Render 云资源。
 
 ## 智能问数协议与验收示例
 
