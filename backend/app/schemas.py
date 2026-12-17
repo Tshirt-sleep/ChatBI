@@ -78,7 +78,3 @@ class ManagedPostgresEnableRequest(BaseModel):
     readonly_permissions_verified: Literal[True]
     query_results_verified: Literal[True]
     source_isolation_verified: Literal[True]
-
-
-class SemanticOverrideRequest(BaseModel):
-    config: dict = Field(max_length=4)

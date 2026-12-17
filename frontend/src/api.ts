@@ -72,9 +72,6 @@ export type ManagedPostgresSource = {
   message: string
 }
 export type ManagedPostgresSources = { sources: ManagedPostgresSource[]; limit: number; message?: string }
-export type SemanticOverrideItem = { label_zh: string; label_en: string; description_zh: string; description_en: string; definition_zh?: string; definition_en?: string; aliases_zh?: string[]; aliases_en?: string[] }
-export type SemanticOverrideConfig = { metrics: Record<string, SemanticOverrideItem>; dimensions: Record<string, SemanticOverrideItem>; tables: Record<string, SemanticOverrideItem>; fields: Record<string, SemanticOverrideItem> }
-export type SemanticOverrideResponse = { config: SemanticOverrideConfig; catalog: SemanticOverrideConfig; version: number; updated_at: string | null; objects: Array<{ name: string; kind: 'table' | 'view'; comment?: string | null; columns: Array<{ name: string; data_type: string; nullable: boolean; primary_key?: boolean; comment?: string | null; foreign_keys?: Array<{ schema?: string; table?: string; column?: string }> }>; primary_key?: string[]; foreign_keys?: Array<{ columns: string[]; references: string; referenced_columns: string[] }>; indexes?: Array<{ name: string | null; columns: string[]; unique: boolean }> }>; capabilities: { name: string; metrics: Record<string, { formula: string; column?: string; unit?: string }>; dimensions: Record<string, { column: string; operations: string[]; grain?: string }>; unavailable_metrics: Record<string, string> }; source_id: string }
 
 export class ApiError extends Error {
   status: number
@@ -330,8 +327,6 @@ export const api = {
   logout: async () => { const value = await request<{ ok: boolean }>('/auth/logout', { method: 'POST', body: '{}' }); invalidateApiCache(); return value },
   account: () => request<AccountInfo>('/account'),
   demoBusinessSource: (force = false) => cachedRequest('data-source:ecommerce-demo', () => request<DemoBusinessSource>('/data-sources/ecommerce-demo'), force),
-  semanticOverrides: (sourceId: string) => request<SemanticOverrideResponse>(`/data-sources/semantic-overrides/${encodeURIComponent(sourceId)}`),
-  saveSemanticOverrides: (sourceId: string, config: SemanticOverrideConfig) => request<{ ok: boolean; version: number; message: string }>(`/data-sources/semantic-overrides/${encodeURIComponent(sourceId)}`, { method: 'PUT', body: JSON.stringify({ config }) }),
   managedPostgresSources: (force = false) => cachedRequest('data-source:managed-postgresql', () => request<ManagedPostgresSources>('/data-sources/managed-postgresql'), force),
   managedPostgresSource: (sourceId: string) => request<ManagedPostgresSource>(`/data-sources/managed-postgresql/${encodeURIComponent(sourceId)}`),
   testManagedPostgres: (payload: { name: string; host: string; port: number; database: string; username: string; password: string; schema: string }) => request<{ status: string; schema: string; objects: ManagedPostgresSource['tables']; database_name: string }>('/data-sources/managed-postgresql/test', { method: 'POST', body: JSON.stringify(payload) }),

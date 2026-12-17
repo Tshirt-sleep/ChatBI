@@ -1,11 +1,10 @@
-.ask-progress-message { margin: 7px 0 20px; color: #716a79; }
-.ask-progress-message .ask-answer-body { padding-top: 1px; }
-.ask-progress-current { margin: 0 0 5px; color: #514b58; font-size: 11px; line-height: 1.6; }
-.ask-progress-meta { display: flex; align-items: center; gap: 5px; color: #96909c; font-size: 9px; }
-.ask-progress-meta svg { color: #7053b2; }
-.ask-progress-details { margin-top: 8px; color: #827a8a; }
-.ask-progress-details summary { width: fit-content; cursor: pointer; color: #857b91; font-size: 9px; list-style-position: inside; }
-.ask-progress-details ol { display: grid; gap: 6px; margin: 8px 0 0; padding: 9px 10px; border: 1px solid #efebf3; border-radius: 9px; background: #fbfafd; list-style: none; }
+.ask-progress-panel { margin: 15px 0 24px 36px; padding: 12px 14px; border: 1px solid #e9e2f2; border-radius: 12px; background: #fcfbfe; color: #716a79; }
+.ask-progress-heading { display: flex; align-items: center; gap: 9px; }
+.ask-progress-heading > div { flex: 1; min-width: 0; }
+.ask-progress-heading strong,.ask-progress-heading small { display: block; }
+.ask-progress-heading strong { color: #5e4b87; font-size: 10px; }
+.ask-progress-heading small { margin-top: 3px; color: #958d9e; font-size: 8px; }
+.ask-progress-panel ol { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px 14px; margin: 12px 0 0; padding: 0; list-style: none; }
 .ask-progress-item { display: flex; align-items: center; gap: 7px; min-width: 0; color: #918a98; font-size: 8px; }
 .ask-progress-item > span:nth-child(2) { flex: 1; }
 .ask-progress-item small { flex: none; color: #a29aa9; font-size: 7px; }
@@ -15,4 +14,4 @@
 .ask-progress-item.is-completed .ask-progress-dot { background: #eaf6f0; color: #328065; }
 .ask-progress-item.is-fallback .ask-progress-dot,.ask-progress-item.is-retrying .ask-progress-dot { background: #fff5e8; color: #a87532; }
 .ask-progress-item.is-failed .ask-progress-dot { background: #fff0f1; color: #a54f58; }
-@media (max-width: 640px) { .ask-progress-item small { font-size: 7px; } }
+@media (max-width: 640px) { .ask-progress-panel { margin-left: 0; } .ask-progress-panel ol { grid-template-columns: 1fr; } }

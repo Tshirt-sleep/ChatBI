@@ -33,24 +33,6 @@ function progressStatusLabel(status: AskProgressEvent['status']) {
   return ({ running: '进行中', completed: '完成', retrying: '将重试', fallback: '安全回退', failed: '未完成' })[status]
 }
 
-function progressSummary(events: AskProgressEvent[]) {
-  const latest = events.at(-1)
-  if (!latest || latest.node === 'request_received' || latest.status === 'completed' && latest.node === 'load_context') return '正在准备查询'
-  if (latest.status === 'retrying') return '正在调整查询方式，再尝试一次'
-  if (latest.status === 'fallback') return '正在切换到安全查询方式继续'
-  if (latest.status === 'failed') return '正在处理查询中遇到的问题'
-  if (latest.status === 'completed') return '正在继续处理查询'
-  if (['load_context'].includes(latest.node)) return '正在连接并读取所选数据源'
-  if (['plan_question', 'validate_plan'].includes(latest.node)) return '正在理解问题并确认指标口径'
-  if (['compile_baseline_sql', 'generate_candidate_sql', 'validate_candidate_sql'].includes(latest.node)) return '正在准备并检查查询'
-  if (['execute_candidate_sql', 'execute_reference_sql'].includes(latest.node)) return '正在查询数据库'
-  if (latest.node === 'verify_candidate_results') return '正在核对查询结果'
-  if (latest.node === 'assemble_results') return '正在整理结果与图表'
-  if (latest.node === 'explain_result') return '正在根据查询结果生成说明'
-  if (latest.node === 'persist_turn') return '正在保存本轮分析'
-  return '正在处理你的问题'
-}
-
 function suggestionsForSource(sourceId: string, sources: ManagedPostgresSource[]) {
   if (sourceId === 'ecommerce-sql-demo-v1') return demoSuggestions
   const source = sources.find((item) => item.id === sourceId)
@@ -230,7 +212,7 @@ export function AskPage({ aiConfigured, userMode }: { aiConfigured: boolean; use
           {!turns.length && !pendingQuestion && <div className="ask-welcome"><span className="ask-welcome-icon"><Sparkles size={20} /></span><h2>你想了解什么经营问题？</h2><p>我会根据当前数据源“{selectedSourceName}”已确认的指标与维度，生成只读查询建议。</p><div className="ask-suggestion-grid">{suggestions.length ? suggestions.map((item) => <button key={item} onClick={() => setQuestion(item)}>{item}<ArrowRight size={13} /></button>) : <span className="ask-suggestion-empty">当前数据源暂无已确认的推荐指标，请先到“数据与语义”完成字段口径确认。</span>}</div></div>}
           {turns.map((turn) => <TurnView key={turn.id} turn={turn} readOnlySnapshot={isLegacySnapshot} onFollowUp={(value) => void sendQuestion(undefined, value)} onFavorite={() => void toggleFavorite(turn.id, turn.is_favorite)} onReport={() => void makeReport(turn)} />)}
           {pendingQuestion && <div className="ask-turn ask-pending-turn" aria-live="polite"><div className="ask-user-message"><span className="ask-user-avatar">我</span><div><small>你的问题</small><p>{pendingQuestion}</p></div></div></div>}
-          {busy && <div className="ask-assistant-message ask-progress-message" role="status" aria-live="polite"><span className="ask-ai-icon"><Sparkles size={14} /></span><div className="ask-answer-body"><p className="ask-progress-current">{progressSummary(progressEvents)}</p><div className="ask-progress-meta"><LoaderCircle size={12} className="spin-icon" /><span>正在处理</span><span aria-hidden="true">·</span><span>已完成 {progressEvents.filter((item) => item.status === 'completed').length} 个步骤</span></div><details className="ask-progress-details"><summary>查看处理详情</summary><ol>{progressEvents.map((item, index) => <li className={`ask-progress-item is-${item.status}`} key={`${item.node}-${index}`}><span className="ask-progress-dot">{item.status === 'completed' ? <Check size={11} /> : item.status === 'running' ? <LoaderCircle size={11} className="spin-icon" /> : item.status === 'failed' ? <CircleAlert size={11} /> : index + 1}</span><span>{progressLabels[item.node] || item.node}</span><small>{progressStatusLabel(item.status)}{item.duration_ms != null ? ` · ${item.duration_ms} ms` : ''}</small></li>)}</ol></details></div></div>}
+          {busy && <div className="ask-progress-panel" role="status" aria-live="polite"><div className="ask-progress-heading"><span className="ask-ai-icon"><Sparkles size={14} /></span><div><strong>正在查询 · {progressLabels[progressEvents.filter((item) => item.status === 'running').at(-1)?.node || 'request_received']}</strong><small>以下状态来自服务端问数工作流实时事件。</small></div><LoaderCircle size={16} className="spin-icon" /></div><ol>{progressEvents.map((item, index) => <li className={`ask-progress-item is-${item.status}`} key={`${item.node}-${index}`}><span className="ask-progress-dot">{item.status === 'completed' ? <Check size={11} /> : item.status === 'running' ? <LoaderCircle size={11} className="spin-icon" /> : item.status === 'failed' ? <CircleAlert size={11} /> : index + 1}</span><span>{progressLabels[item.node] || item.node}</span><small>{progressStatusLabel(item.status)}{item.duration_ms != null ? ` · ${item.duration_ms} ms` : ''}</small></li>)}</ol></div>}
         </div>
         {pendingClarification && <div className="ask-clarification-controls"><span>当前有一条待确认的问题。你可以补充回答，或取消后直接作为新问题发送。</span><button type="button" className={clarificationReplyTo === latestTurn?.id ? 'active' : ''} onClick={() => setClarificationReplyTo(latestTurn?.id || null)}>回答这条澄清</button><button type="button" onClick={() => void cancelClarification()}>取消澄清</button><button type="button" onClick={() => setClarificationReplyTo(null)}>作为新问题</button></div>}
         <form className="ask-composer" onSubmit={(event) => void sendQuestion(event)}><textarea value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={onComposerKeyDown} placeholder={isLegacySnapshot ? '历史文件分析为只读快照，请新建对话查询当前数据库…' : clarificationReplyTo ? '请回答上方澄清问题…' : '例如：最近 30 天净销售额比之前 30 天变化多少？'} rows={2} maxLength={2000} aria-label="输入经营分析问题" disabled={isLegacySnapshot} /><div className="ask-composer-foot"><span><Clock3 size={12} />{isLegacySnapshot ? '当前历史快照不能继续查询' : clarificationReplyTo ? '本条回复将绑定到待确认轮次' : `当前数据源：${selectedSourceId === 'ecommerce-sql-demo-v1' ? '电商 SQL 演示库' : managedSources.find((item) => item.id === selectedSourceId)?.name || 'PostgreSQL'}；默认最近 30 天，可指定全部时间或自定义日期`}</span><button className="button button-primary" type="submit" disabled={busy || isLegacySnapshot || !question.trim()}>{busy ? <LoaderCircle size={15} className="spin-icon" /> : <Send size={15} />}发送</button></div></form>

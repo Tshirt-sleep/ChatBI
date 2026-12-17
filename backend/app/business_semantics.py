@@ -216,7 +216,7 @@ def retrieve_business_context(
     concepts: set[str] = set()
     matched_alias_ids: dict[str, set[str]] = defaultdict(set)
     metric_by_key = {metric["key"]: metric for metric in METRICS}
-    for key in dict.fromkeys([*metric_by_key, *EXTRA_ALIASES, *DIMENSION_SEMANTICS]):
+    for key in dict.fromkeys([*metric_by_key, *EXTRA_ALIASES]):
         metric = metric_by_key.get(key, {})
         aliases = [*metric.get("aliases", []), *EXTRA_ALIASES.get(key, ())]
         for alias in _question_mentions(question, aliases):
@@ -293,12 +293,4 @@ def detect_alias_collisions(question: str, account_aliases: dict[str, list[str]]
                 continue
             by_term[normalized].add(key)
             display[normalized] = term
-    for key, terms in account_aliases.items():
-        if key in {metric["key"] for metric in METRICS}:
-            continue
-        for term in terms:
-            normalized = normalize_term(term)
-            if len(normalized) >= 2 and normalized in normalize_term(question):
-                by_term[normalized].add(key)
-                display[normalized] = term
     return [{"term": display[term], "concept_ids": sorted(keys)} for term, keys in by_term.items() if len(keys) > 1]
