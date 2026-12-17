@@ -1,15 +1,37 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowDown, ArrowRight, Check, CircleAlert, Clock3, Database, FileChartColumn, FileText, Heart, LoaderCircle, MessageCircle, Plus, Send, Sparkles, Table2 } from 'lucide-react'
-import { api, AskResponse, ConversationInfo, ManagedPostgresSource, QueryResult, QueryTurnInfo } from './api'
+import { api, AskProgressEvent, AskResponse, ConversationInfo, ManagedPostgresSource, QueryResult, QueryTurnInfo } from './api'
 import { ColumnChart } from './ColumnChart'
 import { PieChart } from './PieChart'
 import { chartDisplayLabel } from './chartLabels'
 import { SourcePicker } from './SourcePicker'
+import './AskProgress.css'
 
 const demoSuggestions = ['最近 30 天净销售额比之前 30 天变化多少？', '哪个大区的净销售额最高？', '退款金额主要来自哪些商品品类？', '按销售渠道看利润贡献，并展开明细']
 const metricNames: Record<string, string> = { sales_amount: '销售额', net_sales_amount: '净销售额', refund_amount: '退款金额', profit: '贡献利润', order_count: '有效订单数', average_order_value: '客单价' }
 const dimensionNames: Record<string, string> = { date: '日期', region: '区域', channel: '销售渠道', category: '商品品类', product: '商品', store: '门店', store_type: '门店类型', customer_type: '客户类型' }
+const progressLabels: Record<string, string> = {
+  request_received: '问题已发送，正在准备查询',
+  load_context: '读取会话、权限与数据源信息',
+  plan_question: '理解问题并识别指标和维度',
+  validate_plan: '校验查询计划与业务口径',
+  clarify: '整理需要确认的问题',
+  refuse: '检查问题是否在当前数据能力范围内',
+  compile_baseline_sql: '生成服务端安全查询基准',
+  generate_candidate_sql: '生成候选 SQL',
+  validate_candidate_sql: '检查 SQL 结构和访问权限',
+  execute_candidate_sql: '执行只读查询',
+  execute_reference_sql: '执行基准查询',
+  verify_candidate_results: '核对候选结果与基准结果',
+  assemble_results: '整理指标、分组数据和图表',
+  explain_result: '根据已核对结果生成说明',
+  persist_turn: '保存本轮问数结果',
+}
+
+function progressStatusLabel(status: AskProgressEvent['status']) {
+  return ({ running: '进行中', completed: '完成', retrying: '将重试', fallback: '安全回退', failed: '未完成' })[status]
+}
 
 function suggestionsForSource(sourceId: string, sources: ManagedPostgresSource[]) {
   if (sourceId === 'ecommerce-sql-demo-v1') return demoSuggestions
@@ -36,6 +58,8 @@ export function AskPage({ aiConfigured, userMode }: { aiConfigured: boolean; use
   const [activeConversation, setActiveConversation] = useState<ConversationInfo | null>(null)
   const [turns, setTurns] = useState<QueryTurnInfo[]>([])
   const [question, setQuestion] = useState('')
+  const [pendingQuestion, setPendingQuestion] = useState<string | null>(null)
+  const [progressEvents, setProgressEvents] = useState<AskProgressEvent[]>([])
   const [clarificationReplyTo, setClarificationReplyTo] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -113,12 +137,23 @@ export function AskPage({ aiConfigured, userMode }: { aiConfigured: boolean; use
     setNotice('')
     setBusy(true)
     setQuestion('')
+    setPendingQuestion(text)
+    setProgressEvents([{ node: 'request_received', status: 'running' }])
     try {
-      if (selectedSourceId === 'ecommerce-sql-demo-v1') {
-        const source = await api.demoBusinessSource()
-        if (source.status !== 'connected') throw new Error(source.message || '电商 SQL 演示库暂不可用，请先检查数据源状态。')
-      } else if (!managedSources.some((item) => item.id === selectedSourceId && item.status === 'ready')) throw new Error(managedSources.find((item) => item.id === selectedSourceId)?.message || '所选 PostgreSQL 数据源尚未完成字段与指标确认。')
-      const response: AskResponse = await api.ask(text, activeConversation?.id, clarificationReplyTo || undefined, selectedSourceId)
+      // Demo source connectivity and permissions are validated by the backend
+      // as part of the ask workflow. Avoid a second full metadata inspection
+      // here before the actual question request.
+      if (selectedSourceId !== 'ecommerce-sql-demo-v1' && !managedSources.some((item) => item.id === selectedSourceId && item.status === 'ready')) throw new Error(managedSources.find((item) => item.id === selectedSourceId)?.message || '所选 PostgreSQL 数据源尚未完成字段与指标确认。')
+      const response: AskResponse = await api.ask(text, activeConversation?.id, clarificationReplyTo || undefined, selectedSourceId, (event) => {
+        setProgressEvents((current) => {
+          const index = current.map((item) => item.node).lastIndexOf(event.node)
+          if (index < 0) return [...current, event]
+          const next = [...current]
+          next[index] = event
+          return next
+        })
+      })
+      setPendingQuestion(null)
       setActiveConversation(response.conversation)
       setTurns((previous) => [...previous, response.turn])
       setClarificationReplyTo(null)
@@ -126,6 +161,7 @@ export function AskPage({ aiConfigured, userMode }: { aiConfigured: boolean; use
       if (response.interpretation_warning) setNotice(response.interpretation_warning)
       else setNotice('分析已自动保存。')
     } catch (caught) {
+      setPendingQuestion(null)
       setQuestion(text)
       setError(caught instanceof Error ? caught.message : '提问未完成，请重试。')
     } finally { setBusy(false) }
@@ -173,9 +209,10 @@ export function AskPage({ aiConfigured, userMode }: { aiConfigured: boolean; use
       <section className="ask-main card-surface" data-tour="ask-main">
         <div className="ask-main-toolbar"><div className="ask-main-context"><span className="ask-live-dot" />{activeConversation ? activeConversation.dataset_name : selectedSourceId === 'ecommerce-sql-demo-v1' ? '电商 SQL 演示库' : managedSources.find((item) => item.id === selectedSourceId)?.name || 'PostgreSQL 数据源'}<small>{isLegacySnapshot ? '历史文件快照 · 只读' : selectedSourceId === 'ecommerce-sql-demo-v1' ? '模拟数据 · 只读' : '个人数据源 · 只读'}</small></div><button className="ask-history-toggle" onClick={() => setShowHistory((value) => !value)}>{showHistory ? '隐藏历史' : '显示历史'}</button></div>
         <div className="ask-thread" ref={scrollRef}>
-          {!turns.length && <div className="ask-welcome"><span className="ask-welcome-icon"><Sparkles size={20} /></span><h2>你想了解什么经营问题？</h2><p>我会根据当前数据源“{selectedSourceName}”已确认的指标与维度，生成只读查询建议。</p><div className="ask-suggestion-grid">{suggestions.length ? suggestions.map((item) => <button key={item} onClick={() => setQuestion(item)}>{item}<ArrowRight size={13} /></button>) : <span className="ask-suggestion-empty">当前数据源暂无已确认的推荐指标，请先到“数据与语义”完成字段口径确认。</span>}</div></div>}
+          {!turns.length && !pendingQuestion && <div className="ask-welcome"><span className="ask-welcome-icon"><Sparkles size={20} /></span><h2>你想了解什么经营问题？</h2><p>我会根据当前数据源“{selectedSourceName}”已确认的指标与维度，生成只读查询建议。</p><div className="ask-suggestion-grid">{suggestions.length ? suggestions.map((item) => <button key={item} onClick={() => setQuestion(item)}>{item}<ArrowRight size={13} /></button>) : <span className="ask-suggestion-empty">当前数据源暂无已确认的推荐指标，请先到“数据与语义”完成字段口径确认。</span>}</div></div>}
           {turns.map((turn) => <TurnView key={turn.id} turn={turn} readOnlySnapshot={isLegacySnapshot} onFollowUp={(value) => void sendQuestion(undefined, value)} onFavorite={() => void toggleFavorite(turn.id, turn.is_favorite)} onReport={() => void makeReport(turn)} />)}
-          {busy && <div className="ask-loading"><span className="ask-ai-icon"><Sparkles size={14} /></span><div><strong>正在理解问题、生成并校验 SQL…</strong><small>通过只读数据库执行后，再根据真实结果生成说明。</small></div><LoaderCircle size={16} className="spin-icon" /></div>}
+          {pendingQuestion && <div className="ask-turn ask-pending-turn" aria-live="polite"><div className="ask-user-message"><span className="ask-user-avatar">我</span><div><small>你的问题</small><p>{pendingQuestion}</p></div></div></div>}
+          {busy && <div className="ask-progress-panel" role="status" aria-live="polite"><div className="ask-progress-heading"><span className="ask-ai-icon"><Sparkles size={14} /></span><div><strong>正在查询 · {progressLabels[progressEvents.filter((item) => item.status === 'running').at(-1)?.node || 'request_received']}</strong><small>以下状态来自服务端问数工作流实时事件。</small></div><LoaderCircle size={16} className="spin-icon" /></div><ol>{progressEvents.map((item, index) => <li className={`ask-progress-item is-${item.status}`} key={`${item.node}-${index}`}><span className="ask-progress-dot">{item.status === 'completed' ? <Check size={11} /> : item.status === 'running' ? <LoaderCircle size={11} className="spin-icon" /> : item.status === 'failed' ? <CircleAlert size={11} /> : index + 1}</span><span>{progressLabels[item.node] || item.node}</span><small>{progressStatusLabel(item.status)}{item.duration_ms != null ? ` · ${item.duration_ms} ms` : ''}</small></li>)}</ol></div>}
         </div>
         {pendingClarification && <div className="ask-clarification-controls"><span>当前有一条待确认的问题。你可以补充回答，或取消后直接作为新问题发送。</span><button type="button" className={clarificationReplyTo === latestTurn?.id ? 'active' : ''} onClick={() => setClarificationReplyTo(latestTurn?.id || null)}>回答这条澄清</button><button type="button" onClick={() => void cancelClarification()}>取消澄清</button><button type="button" onClick={() => setClarificationReplyTo(null)}>作为新问题</button></div>}
         <form className="ask-composer" onSubmit={(event) => void sendQuestion(event)}><textarea value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={onComposerKeyDown} placeholder={isLegacySnapshot ? '历史文件分析为只读快照，请新建对话查询当前数据库…' : clarificationReplyTo ? '请回答上方澄清问题…' : '例如：最近 30 天净销售额比之前 30 天变化多少？'} rows={2} maxLength={2000} aria-label="输入经营分析问题" disabled={isLegacySnapshot} /><div className="ask-composer-foot"><span><Clock3 size={12} />{isLegacySnapshot ? '当前历史快照不能继续查询' : clarificationReplyTo ? '本条回复将绑定到待确认轮次' : `当前数据源：${selectedSourceId === 'ecommerce-sql-demo-v1' ? '电商 SQL 演示库' : managedSources.find((item) => item.id === selectedSourceId)?.name || 'PostgreSQL'}；默认最近 30 天，可指定全部时间或自定义日期`}</span><button className="button button-primary" type="submit" disabled={busy || isLegacySnapshot || !question.trim()}>{busy ? <LoaderCircle size={15} className="spin-icon" /> : <Send size={15} />}发送</button></div></form>

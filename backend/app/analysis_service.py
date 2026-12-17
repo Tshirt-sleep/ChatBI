@@ -5,7 +5,7 @@ import re
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select
@@ -431,6 +431,7 @@ def _ask_with_langgraph(
     mappings: dict[str, dict[str, Any]],
     dimensions: dict[str, Any],
     sql_source_profile: dict[str, Any] | None = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     from app.analysis_workflow import run_ask_graph
 
@@ -573,7 +574,7 @@ def _ask_with_langgraph(
         return {"response": {"status": status, "conversation": serialize_conversation(conversation), "turn": turn_data, "result": result, "answer": answer, "interpretation_warning": warning}}
 
     callbacks = {"load_context": load_context, "plan_question": plan_question, "validate_plan": validate_plan, "clarify": clarification_response, "refuse": unsupported_response, "compile_baseline_sql": compile_baseline, "generate_candidate_sql": generate_candidate_sql, "validate_candidate_sql": validate_candidate_sql, "execute_candidate_sql": execute_candidate_sql, "execute_reference_sql": execute_reference_sql, "verify_candidate_results": verify_candidate_results, "assemble_results": assemble_results, "explain_result": explain_result, "persist_turn": persist_turn}
-    final = run_ask_graph({"question": question, "conversation_id": str(conversation.id), "context": context_snapshot, "previous_turn_count": len(previous_turns), "trace": [], "callbacks": callbacks})
+    final = run_ask_graph({"question": question, "conversation_id": str(conversation.id), "context": context_snapshot, "previous_turn_count": len(previous_turns), "trace": [], "callbacks": callbacks, "progress_callback": progress_callback})
     return final["response"]
 
 
@@ -594,7 +595,7 @@ def _pending_clarification(previous_turns: list[QueryTurn], turn_id, now: dateti
     return target, clarification
 
 
-def ask(db: Session, session: UserSession, question: str, conversation_id=None, clarification_turn_id=None, data_source_id: str | None = None) -> dict[str, Any]:
+def ask(db: Session, session: UserSession, question: str, conversation_id=None, clarification_turn_id=None, data_source_id: str | None = None, progress_callback: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     question = question.strip()
     if not question:
         raise AnalysisFailure("empty_question", "请先输入一个经营问题。")
@@ -602,6 +603,8 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
         raise AnalysisFailure("question_too_long", "问题最多 2,000 个字符，请精简后重试。")
     if clarification_turn_id is not None and conversation_id is None:
         raise AnalysisFailure("clarification_not_pending", "回答澄清时必须沿用原对话。")
+    if progress_callback:
+        progress_callback({"node": "load_context", "status": "running"})
     from app.managed_postgres import ManagedSourceError, source_profile as managed_source_profile, source_url as managed_source_url, validate_readonly_relation
     if conversation_id:
         conversation = get_conversation(db, session, conversation_id)
@@ -632,6 +635,8 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
             raise AnalysisFailure("database_unavailable", source_state.get("message") or "电商 SQL 演示库当前不可用。")
     else:
         raise AnalysisFailure("unknown_data_source", "所选数据源不存在或当前不可用。")
+    if progress_callback:
+        progress_callback({"node": "load_context", "status": "completed"})
     # SQL question planning uses the database semantic catalog directly; it
     # does not initialize or read the legacy CSV/Parquet dataset.
     dataset = None
@@ -703,28 +708,43 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
             return _ask_with_langgraph(db, session, conversation, previous_turns, question,
                 lambda on_attempt: _make_plan(question, dataset, mappings, dimensions, previous_turns,
                     account_aliases=account_aliases, question_vocabulary=question_vocabulary, sql_mode=True, sql_source_profile=active_profile,
-                    on_attempt=on_attempt), context_snapshot, dataset, mappings, dimensions, sql_source_profile)
+                    on_attempt=on_attempt), context_snapshot, dataset, mappings, dimensions, sql_source_profile, progress_callback)
         except SQLQueryError as error:
             failure = AnalysisFailure(error.code, error.message)
             context_snapshot["workflow"] = {"engine": "langgraph", "trace": [{"node": "workflow", "status": "failed", "error_code": error.code}]}
             return {"status": "error", **_persist_error_turn(db, conversation, question, failure, context_snapshot), "result": {}, "answer": {"conclusion": error.message, "key_changes": [], "drivers": [], "trend_evidence": [], "limitations": [], "follow_up_questions": [], "error": error.code}}
+    if progress_callback:
+        progress_callback({"node": "plan_question", "status": "running"})
     try:
         plan = _make_plan(
             question, dataset, mappings, dimensions, previous_turns,
             account_aliases=account_aliases, question_vocabulary=question_vocabulary, sql_mode=True, sql_source_profile=active_profile,
         )
     except AnalysisFailure as error:
+        if progress_callback:
+            progress_callback({"node": "plan_question", "status": "failed", "error_code": error.code})
         return {"status": "error", **_persist_error_turn(db, conversation, question, error, context_snapshot)}
+    if progress_callback:
+        progress_callback({"node": "plan_question", "status": "completed"})
 
     normalized_plan = plan.model_dump(mode="json")
     result: dict[str, Any] = {}
     answer: dict[str, Any]
     interpretation_warning = None
     if plan.status == "clarify":
+        if progress_callback:
+            progress_callback({"node": "clarify", "status": "running"})
         answer = {"conclusion": plan.clarifying_question, "key_changes": [], "drivers": [], "trend_evidence": [], "limitations": [], "follow_up_questions": []}
+        if progress_callback:
+            progress_callback({"node": "clarify", "status": "completed"})
     elif plan.status == "unsupported":
+        if progress_callback:
+            progress_callback({"node": "refuse", "status": "running"})
         answer = {"conclusion": plan.reason, "key_changes": [], "drivers": [], "trend_evidence": [], "limitations": [], "follow_up_questions": []}
+        if progress_callback:
+            progress_callback({"node": "refuse", "status": "completed"})
     else:
+        current_stage = "compile_baseline_sql"
         try:
             if plan.time_range is None:
                 plan.time_range = TimeRange(kind="last_n_days", days=30) if dimensions.get("date") else TimeRange(kind="all")
@@ -732,16 +752,40 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
             def generate_sql(sql_context: dict[str, Any]) -> dict[str, Any]:
                 raw_sql = _call_model(load_prompt("sql_generator_system.txt"), sql_context)
                 return _json_object(raw_sql, "SQL 生成器")
-            result = run_database_plan(plan, generate_sql, source_profile=sql_source_profile)
+            stage_nodes = {
+                "baseline_compile": "compile_baseline_sql",
+                "candidate_sql_generation": "generate_candidate_sql",
+                "candidate_sql_validation": "validate_candidate_sql",
+                "candidate_sql_execution": "execute_candidate_sql",
+                "reference_sql_execution": "execute_reference_sql",
+                "candidate_result_verification": "verify_candidate_results",
+                "result_assembly": "assemble_results",
+            }
+            def report_stage(name: str, status: str, error_code: str | None = None):
+                nonlocal current_stage
+                current_stage = stage_nodes.get(name, name)
+                if progress_callback:
+                    progress_callback({"node": current_stage, "status": status, "error_code": error_code})
+            result = run_database_plan(plan, generate_sql, source_profile=sql_source_profile, on_stage=report_stage)
+            if progress_callback:
+                progress_callback({"node": "explain_result", "status": "running"})
             answer, interpretation_warning = _explain(question, result)
+            if progress_callback:
+                progress_callback({"node": "explain_result", "status": "completed"})
             if interpretation_warning:
                 answer["limitations"] = list(dict.fromkeys([*answer.get("limitations", []), interpretation_warning]))
         except SQLQueryError as error:
+            if progress_callback:
+                progress_callback({"node": current_stage, "status": "failed", "error_code": error.code})
             failure = AnalysisFailure(error.code, error.message)
             return {"status": "error", **_persist_error_turn(db, conversation, question, failure, context_snapshot)}
         except AnalysisFailure as error:
+            if progress_callback:
+                progress_callback({"node": "explain_result", "status": "failed", "error_code": error.code})
             return {"status": "error", **_persist_error_turn(db, conversation, question, error, context_snapshot)}
 
+    if progress_callback:
+        progress_callback({"node": "persist_turn", "status": "running"})
     turn = QueryTurn(
         conversation_id=conversation.id,
         sequence=len(previous_turns) + 1,
@@ -757,6 +801,8 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
     db.commit()
     db.refresh(conversation)
     turn_data = serialize_conversation(conversation, include_turns=True)["turns"][-1]
+    if progress_callback:
+        progress_callback({"node": "persist_turn", "status": "completed"})
     return {
         "status": plan.status,
         "conversation": serialize_conversation(conversation),

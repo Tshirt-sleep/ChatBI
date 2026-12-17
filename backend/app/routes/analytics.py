@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import json
+import logging
 import uuid
 import io
 import re
@@ -7,12 +11,13 @@ from datetime import datetime, timedelta
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.analysis_service import AnalysisFailure, ask, get_conversation, list_conversations, serialize_conversation
-from app.db import get_db
+from app.db import SessionLocal, get_db
 from app.dependencies import require_csrf, require_session
 from app.models import ManagedPostgresSource, UserSession, QueryTurn, utc_now
 from app.managed_postgres import ManagedSourceError, source_profile as managed_source_profile, source_url as managed_source_url, validate_readonly_relation
@@ -21,6 +26,8 @@ from app.sql_query_service import SQLQueryError, dashboard_data as sql_dashboard
 
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
+logger = logging.getLogger(__name__)
+_ASK_STREAM_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chatbi-ask-stream")
 
 
 class AskRequest(BaseModel):
@@ -154,6 +161,68 @@ def ask_question(body: AskRequest, request: Request, session: UserSession = Depe
         return ask(db, session, body.question, body.conversation_id, body.clarification_turn_id, body.data_source_id)
     except AnalysisFailure as error:
         raise HTTPException(status_code=422, detail={"code": error.code, "message": error.message}) from error
+
+
+@router.post("/ask/stream")
+async def ask_question_stream(body: AskRequest, request: Request, session: UserSession = Depends(require_session)):
+    """Stream real LangGraph node progress, followed by the unchanged ask response."""
+    require_csrf(request, session)
+
+    async def event_stream():
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+        session_id = session.id
+
+        def publish(event: str, payload: dict) -> None:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, (event, payload))
+            except RuntimeError:
+                # The client may have disconnected and closed the stream.
+                pass
+
+        queue.put_nowait(("progress", {"node": "request_received", "status": "completed"}))
+
+        def run_question() -> None:
+            try:
+                with SessionLocal() as worker_db:
+                    worker_session = worker_db.get(UserSession, session_id)
+                    if worker_session is None or worker_session.revoked_at is not None:
+                        publish("error", {"code": "session_expired", "message": "登录状态已失效，请刷新页面后重新登录。"})
+                        return
+                    response = ask(
+                        worker_db,
+                        worker_session,
+                        body.question,
+                        body.conversation_id,
+                        body.clarification_turn_id,
+                        body.data_source_id,
+                        progress_callback=lambda item: publish("progress", item),
+                    )
+                    publish("result", response)
+            except AnalysisFailure as error:
+                publish("error", {"code": error.code, "message": error.message})
+            except Exception:
+                logger.exception("Streaming ask request failed")
+                publish("error", {"code": "ask_failed", "message": "本轮问数未完成，请稍后重试。"})
+
+        loop.run_in_executor(_ASK_STREAM_EXECUTOR, run_question)
+
+        while True:
+            try:
+                event, payload = await asyncio.wait_for(queue.get(), timeout=15)
+            except asyncio.TimeoutError:
+                yield ": keep-alive\n\n"
+                continue
+            encoded = json.dumps(jsonable_encoder(payload), ensure_ascii=False, separators=(",", ":"))
+            yield f"event: {event}\ndata: {encoded}\n\n"
+            if event in {"result", "error"}:
+                break
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/turns/{turn_id}/clarification/cancel")

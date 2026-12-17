@@ -225,6 +225,7 @@ export type ConversationInfo = {
   turns?: QueryTurnInfo[]
 }
 export type AskResponse = { status: QueryTurnInfo['status']; conversation: ConversationInfo; turn: QueryTurnInfo; result: QueryResult | Record<string, never>; answer: AnalysisAnswer; interpretation_warning?: string | null }
+export type AskProgressEvent = { node: string; status: 'running' | 'completed' | 'retrying' | 'fallback' | 'failed'; duration_ms?: number; error_code?: string | null }
 export type DashboardResult = {
   dataset: QueryResult['dataset']
   period: QueryResult['period']
@@ -272,6 +273,51 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return payload as T
 }
 
+async function requestAskStream(payload: { question: string; conversation_id?: string; clarification_turn_id?: string; data_source_id?: string }, onProgress?: (event: AskProgressEvent) => void): Promise<AskResponse> {
+  const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'text/event-stream' })
+  const csrf = readCookie('chatbi_csrf')
+  if (csrf) headers.set('X-CSRF-Token', csrf)
+  const response = await fetch('/api/analytics/ask/stream', { method: 'POST', headers, credentials: 'include', body: JSON.stringify(payload) })
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    throw new ApiError(errorMessage(body), response.status, null)
+  }
+  if (!response.body) throw new Error('浏览器未能建立查询进度连接，请重试。')
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const received: { result?: AskResponse } = {}
+  const consumeFrame = (frame: string) => {
+    let eventName = 'message'
+    const data: string[] = []
+    for (const line of frame.replace(/\r/g, '').split('\n')) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim()
+      else if (line.startsWith('data:')) data.push(line.slice(5).trimStart())
+    }
+    if (!data.length) return
+    const value = JSON.parse(data.join('\n'))
+    if (eventName === 'progress') onProgress?.(value as AskProgressEvent)
+    else if (eventName === 'result') received.result = value as AskResponse
+    else if (eventName === 'error') throw new ApiError(String(value.message || '本轮问数未完成，请稍后重试。'), 422, null)
+  }
+
+  while (true) {
+    const { value, done } = await reader.read()
+    buffer += decoder.decode(value, { stream: !done })
+    let boundary = buffer.indexOf('\n\n')
+    while (boundary >= 0) {
+      consumeFrame(buffer.slice(0, boundary))
+      buffer = buffer.slice(boundary + 2)
+      boundary = buffer.indexOf('\n\n')
+    }
+    if (done) break
+  }
+  if (buffer.trim()) consumeFrame(buffer)
+  if (!received.result) throw new Error('查询连接提前结束，没有收到结果。请检查网络后重试。')
+  return received.result
+}
+
 export const api = {
   config: () => cachedRequest('public:config', () => request<PublicConfig>('/config')),
   me: () => cachedRequest('auth:me', () => request<AuthState>('/auth/me')),
@@ -288,7 +334,7 @@ export const api = {
   saveManagedSemantics: async (sourceId: string, payload: { relation: string; grain: 'order' | 'item'; business_view_semantics_confirmed: boolean; order_id_column: string; metric_columns: Record<string, string>; dimension_columns: Record<string, string>; confirm_metric_ids: string[]; confirm_dimension_ids: string[] }) => { const value = await request<{ ok: boolean; mapping_confirmed: boolean; relation: string; metrics: string[]; dimensions: string[]; message: string }>(`/data-sources/managed-postgresql/${encodeURIComponent(sourceId)}/semantics`, { method: 'PUT', body: JSON.stringify(payload) }); invalidateApiCache('data-source:managed-postgresql'); return value },
   enableManagedPostgres: (sourceId: string, attestations: { readonly_permissions_verified: true; query_results_verified: true; source_isolation_verified: true }) => request<{ ok: boolean; query_enabled: boolean; message: string }>(`/data-sources/managed-postgresql/${encodeURIComponent(sourceId)}/enable`, { method: 'POST', body: JSON.stringify(attestations) }),
   deleteManagedPostgres: async (sourceId: string) => { const value = await request<{ ok: boolean }>(`/data-sources/managed-postgresql/${encodeURIComponent(sourceId)}`, { method: 'DELETE', body: '{}' }); invalidateApiCache('data-source:managed-postgresql'); return value },
-  ask: async (question: string, conversation_id?: string, clarification_turn_id?: string, data_source_id?: string) => { const value = await request<AskResponse>('/analytics/ask', { method: 'POST', body: JSON.stringify({ question, conversation_id, clarification_turn_id, data_source_id }) }); invalidateApiCache('conversations:', 'favorites:'); return value },
+  ask: async (question: string, conversation_id?: string, clarification_turn_id?: string, data_source_id?: string, onProgress?: (event: AskProgressEvent) => void) => { const value = await requestAskStream({ question, conversation_id, clarification_turn_id, data_source_id }, onProgress); invalidateApiCache('conversations:', 'favorites:'); return value },
   conversations: () => cachedRequest('conversations:list', () => request<{ conversations: ConversationInfo[] }>('/analytics/conversations')),
   cachedConversations: () => peekCachedValue<{ conversations: ConversationInfo[] }>('conversations:list'),
   searchConversations: (q: string) => cachedRequest(`conversations:search:${q}`, () => request<{ conversations: ConversationInfo[] }>(`/analytics/conversations?q=${encodeURIComponent(q)}`)),

@@ -40,6 +40,7 @@ class AskWorkflowState(TypedDict, total=False):
     matching_rows: int
     verified: bool
     fallback_reason: str | None
+    progress_callback: Callable[[dict[str, Any]], None]
 
 
 def _trace(state: AskWorkflowState, name: str, started: float, status: str, error_code: str | None = None) -> list[dict[str, Any]]:
@@ -52,18 +53,26 @@ def _trace(state: AskWorkflowState, name: str, started: float, status: str, erro
 def _node(name: str, callback: str):
     def run(state: AskWorkflowState) -> dict[str, Any]:
         started = perf_counter()
+        progress_callback = state.get("progress_callback")
+        if progress_callback:
+            progress_callback({"node": name, "status": "running"})
         try:
             output = state["callbacks"][callback](state)
             if not isinstance(output, dict):
                 output = {}
             trace_status = output.pop("_trace_status", "completed")
             trace_error = output.pop("_trace_error_code", None)
+            duration_ms = round((perf_counter() - started) * 1000, 2)
+            if progress_callback:
+                progress_callback({"node": name, "status": trace_status, "duration_ms": duration_ms, "error_code": trace_error})
             return {**output, "trace": _trace({**state, **output}, name, started, trace_status, trace_error)}
         except Exception as error:
             code = getattr(error, "code", "workflow_error")
             logger.exception("LangGraph node %s failed (%s)", name, code)
             trace = _trace(state, name, started, "failed", code)
             if getattr(error, "attempts", None): trace[-1]["attempts"] = error.attempts
+            if progress_callback:
+                progress_callback({"node": name, "status": "failed", "duration_ms": trace[-1]["duration_ms"], "error_code": code})
             return {"error": {"code": code, "message": getattr(error, "message", "问数流程未完成。")}, "status": "error", "trace": trace}
     return run
 

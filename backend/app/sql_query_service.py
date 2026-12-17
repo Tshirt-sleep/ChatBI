@@ -562,9 +562,12 @@ def _assemble_query_result(plan: Any, prepared: dict[str, Any], candidate_summar
     return {"dataset": {"id": profile["id"], "name": profile["name"], "mode": profile["source_type"]}, "period": {"start": start.isoformat() if start else None, "end": end.isoformat() if end else None, "kind": period_kind}, "previous_period": {"start": previous_start.isoformat(), "end": previous_end.isoformat(), "comparison": plan.comparison, "matching_rows": previous_result["sample_scope"]["matching_rows"]} if previous_result else None, "filters": [{"dimension_id": item.dimension_id, "label": dimension_labels.get(item.dimension_id, item.dimension_id), "operator": item.operator, "value": item.value} for item in plan.filters], "metrics": {key: {"label": METRIC_LABELS.get(key, key), "value": metrics[key], "unit": profile["metrics"][key]["unit"], "formula": profile["metrics"][key]["formula"]} for key in plan.metric_ids}, "comparison": comparison_values, "groups": groups, "drivers": groups[:5], "chart": chart, "details": None, "sample_scope": {"matching_rows": int(matching_rows), "dataset_rows": None, "date_field": profile["dimensions"].get("date", {}).get("column")}, "limitations": limitations, "available_metric_ids": list(profile["metrics"]), "query_trace": {"sql_generated_by_model": generated, "summary_sql": candidate_total, "group_sql": candidate_group, "parameters": params, "candidate_attempts": sql_attempts, "candidate_result_verified": generated and not mismatch, "fallback_reason": fallback_reason}}
 
 
-def run_plan(plan: Any, sql_generator=None, *, source_profile: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_plan(plan: Any, sql_generator=None, *, source_profile: dict[str, Any] | None = None, on_stage=None) -> dict[str, Any]:
     """Compatibility entrypoint for dashboard and the legacy ask flow."""
-    return execute_prepared_plan(plan, prepare_plan_query(plan, source_profile), sql_generator, source_profile=source_profile)
+    if on_stage:
+        on_stage("baseline_compile", "running", None)
+    prepared = prepare_plan_query(plan, source_profile)
+    return execute_prepared_plan(plan, prepared, sql_generator, source_profile=source_profile, on_stage=on_stage)
 
 def dashboard_data(requested_range: str, start: str | None, end: str | None, filters: dict[str, str], source_profile: dict[str, Any] | None = None) -> dict[str, Any]:
     """Build the fixed overview from the same PostgreSQL source as NL questions."""
