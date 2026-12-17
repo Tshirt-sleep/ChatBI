@@ -19,10 +19,58 @@ from app.managed_postgres import (
 )
 from app.models import ManagedPostgresSource, UserSession
 from app.sql_query_service import SQLQueryError, execute_readonly
-from app.schemas import ManagedPostgresConnectionRequest, ManagedPostgresEnableRequest, ManagedPostgresSemanticRequest
+from app.schemas import ManagedPostgresConnectionRequest, ManagedPostgresEnableRequest, ManagedPostgresSemanticRequest, SemanticOverrideRequest
+from app.semantic_overrides import DEMO_SOURCE_ID, default_catalog, get_override, save_override, serialize_override
 
 
 router = APIRouter(prefix="/api/data-sources", tags=["data-sources"])
+
+
+def _semantic_scope(db: Session, session: UserSession, source_id: str):
+    from app.business_semantics import SQL_DEMO_PROFILE
+    if source_id == DEMO_SOURCE_ID:
+        info = get_demo_business_source()
+        profile = SQL_DEMO_PROFILE
+        objects = info.get("tables", [])
+    else:
+        source = _owned_source(db, session, source_id)
+        try:
+            profile = managed_source_profile(source, require_enabled=False)
+            metadata = inspect_schema(decrypt_url(source.connection_ciphertext), source.schema_name)
+            objects = metadata.get("objects", [])
+        except ManagedSourceError as error:
+            raise HTTPException(status_code=422, detail={"code": error.code, "message": error.message}) from error
+    table_names = {item["name"] for item in objects}
+    field_names = {f"{item['name']}.{column['name']}" for item in objects for column in item.get("columns", [])}
+    return profile, table_names, field_names, objects
+
+
+@router.get("/semantic-overrides/{source_id}")
+def get_semantic_overrides(source_id: str, session: UserSession = Depends(require_session), db: Session = Depends(get_db)):
+    profile, table_names, field_names, objects = _semantic_scope(db, session, source_id)
+    entry = get_override(db, session, source_id)
+    catalog = default_catalog()
+    # Only expose entries supported by this source; immutable SQL formulas and field bindings stay server-owned.
+    catalog["tables"] = {name: {"label_zh": "", "label_en": "", "description_zh": "", "description_en": ""} for name in sorted(table_names)}
+    catalog["fields"] = {name: {"label_zh": "", "label_en": "", "description_zh": "", "description_en": ""} for name in sorted(field_names)}
+    saved = (entry.config if entry else {})
+    for section in catalog:
+        catalog[section].update({key: value for key, value in saved.get(section, {}).items() if key in catalog[section]})
+    return {**serialize_override(entry), "catalog": catalog, "objects": objects, "capabilities": {"name": profile.get("name", source_id), "metrics": profile.get("metrics", {}), "dimensions": profile.get("dimensions", {}), "unavailable_metrics": profile.get("unavailable_metrics", {})}, "source_id": source_id}
+
+
+@router.put("/semantic-overrides/{source_id}")
+def put_semantic_overrides(source_id: str, body: SemanticOverrideRequest, request: Request, session: UserSession = Depends(require_session), db: Session = Depends(get_db)):
+    require_csrf(request, session)
+    profile, table_names, field_names, _ = _semantic_scope(db, session, source_id)
+    try:
+        entry = save_override(db, session, source_id, body.config,
+                              allowed_metrics=set(default_catalog()["metrics"]),
+                              allowed_dimensions=set(default_catalog()["dimensions"]),
+                              allowed_tables=table_names, allowed_fields=field_names)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {"ok": True, **serialize_override(entry), "message": "语义展示配置已保存，仅对当前账户或演示会话生效；数据库结构和指标计算口径未改变。"}
 
 
 @router.get("/ecommerce-demo")

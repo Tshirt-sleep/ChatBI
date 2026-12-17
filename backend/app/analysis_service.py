@@ -23,6 +23,7 @@ from app.models import Conversation, ManagedPostgresSource, QueryTurn, UserSessi
 from app.prompts import load_prompt
 from app.demo_business import get_demo_business_source
 from app.user_semantics import user_metric_aliases
+from app.semantic_overrides import aliases_from_override, descriptions_from_override, get_override, labels_from_override
 from app.sql_query_service import (SQLQueryError, prepare_plan_query,
     execute_readonly, validate_sql, execute_reference_query,
     count_matching_rows, rows_equal, _assemble_query_result, run_plan as run_database_plan)
@@ -172,6 +173,8 @@ def _make_plan(
     question_vocabulary: dict[str, Any] | None = None,
     sql_mode: bool = False,
     sql_source_profile: dict[str, Any] | None = None,
+    semantic_labels: dict[str, dict[str, str]] | None = None,
+    semantic_descriptions: dict[str, dict[str, dict[str, str]]] | None = None,
     on_attempt=None,
 ) -> QueryPlan:
     if not sql_mode:
@@ -185,8 +188,8 @@ def _make_plan(
     profile_id = (sql_source_profile or SQL_DEMO_PROFILE).get("source_type", (sql_source_profile or SQL_DEMO_PROFILE).get("id", "business_demo_postgresql"))
     context = {
         "dataset": {"name": profile_name, "source_type": profile_id, "simulated": bool((sql_source_profile or SQL_DEMO_PROFILE).get("simulated", True))},
-        "metrics": [{"id": key, "label": METRIC_LABELS.get(key, key), "available": True, "formula": metric_profile[key]["formula"]} for key in supported_metrics],
-        "dimensions": [{"id": key, "label": DIMENSION_LABELS.get(key, key), "field": dimension_profile[key]["column"], "type": "date" if key == "date" else "text"} for key in supported_dimensions],
+        "metrics": [{"id": key, "label": (semantic_labels or {}).get("metrics", {}).get(key, METRIC_LABELS.get(key, key)), **(semantic_descriptions or {}).get("metrics", {}).get(key, {}), "available": True, "formula": metric_profile[key]["formula"]} for key in supported_metrics],
+        "dimensions": [{"id": key, "label": (semantic_labels or {}).get("dimensions", {}).get(key, DIMENSION_LABELS.get(key, key)), **(semantic_descriptions or {}).get("dimensions", {}).get(key, {}), "field": dimension_profile[key]["column"], "type": "date" if key == "date" else "text"} for key in supported_dimensions],
         "filterable_ids": [key for key, item in dimension_profile.items() if "filter" in item["operations"]],
         "unavailable_metrics": unavailable_metrics,
         "confirmed_mapping_only": bool(sql_source_profile and not sql_source_profile.get("simulated")),
@@ -203,7 +206,7 @@ def _make_plan(
         return QueryPlan(status="clarify", clarifying_question=vocabulary["ambiguities"][0]["clarifying_question"])
     if vocabulary.get("alias_collisions"):
         collision = vocabulary["alias_collisions"][0]
-        labels = [METRIC_LABELS.get(key) or DIMENSION_LABELS.get(key) or key for key in collision["concept_ids"]]
+        labels = [(semantic_labels or {}).get("metrics", {}).get(key) or (semantic_labels or {}).get("dimensions", {}).get(key) or METRIC_LABELS.get(key) or DIMENSION_LABELS.get(key) or key for key in collision["concept_ids"]]
         return QueryPlan(
             status="clarify",
             clarifying_question=f"你设置的别名“{collision['term']}”对应多个口径（{'、'.join(labels)}），请明确想查询哪一个。",
@@ -351,6 +354,29 @@ def _principal_scope(session: UserSession) -> dict[str, Any]:
     return {"mode": session.mode, "owner_user_id": session.user_id, "session_id": session.id if session.mode == "demo" else None}
 
 
+def _apply_semantic_labels(result: dict[str, Any], labels: dict[str, dict[str, str]]) -> None:
+    """Apply account-owned display labels after deterministic query assembly."""
+    metric_labels = labels.get("metrics", {})
+    dimension_labels = labels.get("dimensions", {})
+    for metric_id, metric in (result.get("metrics") or {}).items():
+        if metric_id in metric_labels:
+            metric["label"] = metric_labels[metric_id]
+    for item in result.get("filters", []):
+        if item.get("dimension_id") in dimension_labels:
+            item["label"] = dimension_labels[item["dimension_id"]]
+    display_map = {DIMENSION_LABELS[key]: label for key, label in dimension_labels.items() if key in DIMENSION_LABELS}
+    for group in result.get("groups", []):
+        dimensions_data = group.get("dimensions") or {}
+        group["dimensions"] = {display_map.get(key, key): value for key, value in dimensions_data.items()}
+    chart = result.get("chart")
+    if chart:
+        if chart.get("x_key") in dimension_labels:
+            chart["x_label"] = dimension_labels[chart["x_key"]]
+        for series in chart.get("series", []):
+            if series.get("metric_id") in metric_labels:
+                series["label"] = metric_labels[series["metric_id"]]
+
+
 def _conversation_query(session: UserSession):
     query = select(Conversation).options(selectinload(Conversation.turns))
     if session.mode == "demo":
@@ -431,6 +457,7 @@ def _ask_with_langgraph(
     mappings: dict[str, dict[str, Any]],
     dimensions: dict[str, Any],
     sql_source_profile: dict[str, Any] | None = None,
+    semantic_labels: dict[str, dict[str, str]] | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     from app.analysis_workflow import run_ask_graph
@@ -538,6 +565,7 @@ def _ask_with_langgraph(
         result = _assemble_query_result(plan, prepared, chosen["summary"], chosen["groups"], state["matching_rows"], accepted,
             sql_attempts=state.get("candidate_attempts", 0), mismatch=bool(state.get("candidate_execution") and not state.get("verified")),
             fallback_reason=state.get("fallback_reason"), sql_generator=True, source_profile=sql_source_profile)
+        _apply_semantic_labels(result, semantic_labels or {})
         if accepted:
             result["query_trace"]["summary_sql"] = state["candidate_sql"]["summary_sql"]
             result["query_trace"]["group_sql"] = state["candidate_sql"]["group_sql"]
@@ -643,7 +671,14 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
     mappings: dict[str, dict[str, Any]] = {}
     active_profile = sql_source_profile or SQL_DEMO_PROFILE
     dimensions: dict[str, Any] = {key: key for key in active_profile["dimensions"]}
+    override_entry = get_override(db, session, data_source_id)
+    override_config = override_entry.config if override_entry else {}
+    source_state["semantic_version"] = f"{source_state.get('semantic_version') or 'base'}:override-{override_entry.version if override_entry else 1}"
     account_aliases = user_metric_aliases(db, session.user_id) if session.mode == "user" and session.user_id else {}
+    for semantic_id, aliases in aliases_from_override(override_config).items():
+        account_aliases[semantic_id] = list(dict.fromkeys([*account_aliases.get(semantic_id, []), *aliases]))
+    semantic_labels = labels_from_override(override_config)
+    semantic_descriptions = descriptions_from_override(override_config)
     question_vocabulary = retrieve_business_context(question, account_aliases=account_aliases)
 
     if conversation_id:
@@ -707,8 +742,8 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
         try:
             return _ask_with_langgraph(db, session, conversation, previous_turns, question,
                 lambda on_attempt: _make_plan(question, dataset, mappings, dimensions, previous_turns,
-                    account_aliases=account_aliases, question_vocabulary=question_vocabulary, sql_mode=True, sql_source_profile=active_profile,
-                    on_attempt=on_attempt), context_snapshot, dataset, mappings, dimensions, sql_source_profile, progress_callback)
+                    account_aliases=account_aliases, question_vocabulary=question_vocabulary, sql_mode=True, sql_source_profile=active_profile, semantic_labels=semantic_labels, semantic_descriptions=semantic_descriptions,
+                    on_attempt=on_attempt), context_snapshot, dataset, mappings, dimensions, sql_source_profile, semantic_labels, progress_callback)
         except SQLQueryError as error:
             failure = AnalysisFailure(error.code, error.message)
             context_snapshot["workflow"] = {"engine": "langgraph", "trace": [{"node": "workflow", "status": "failed", "error_code": error.code}]}
@@ -718,7 +753,7 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
     try:
         plan = _make_plan(
             question, dataset, mappings, dimensions, previous_turns,
-            account_aliases=account_aliases, question_vocabulary=question_vocabulary, sql_mode=True, sql_source_profile=active_profile,
+            account_aliases=account_aliases, question_vocabulary=question_vocabulary, sql_mode=True, sql_source_profile=active_profile, semantic_labels=semantic_labels, semantic_descriptions=semantic_descriptions,
         )
     except AnalysisFailure as error:
         if progress_callback:
@@ -767,6 +802,7 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
                 if progress_callback:
                     progress_callback({"node": current_stage, "status": status, "error_code": error_code})
             result = run_database_plan(plan, generate_sql, source_profile=sql_source_profile, on_stage=report_stage)
+            _apply_semantic_labels(result, semantic_labels)
             if progress_callback:
                 progress_callback({"node": "explain_result", "status": "running"})
             answer, interpretation_warning = _explain(question, result)
