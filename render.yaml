@@ -16,8 +16,16 @@ services:
       - key: STORAGE_ROOT
         value: /var/data/chatbi
       - key: REGISTRATION_MODE
-        value: open
+        value: invite_only
+      - key: REGISTRATION_INVITE_CODE
+        sync: false
       - key: DATA_SOURCE_ENCRYPTION_SECRET
+        sync: false
+      - key: DEEPSEEK_MODEL
+        sync: false
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: DEMO_BUSINESS_DATABASE_URL
         sync: false
       - key: DATABASE_URL
         fromDatabase:
