@@ -233,11 +233,15 @@ def provision_reader(admin_dsn: str, password: str) -> None:
             conn.execute(sql.SQL("REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA {} FROM {}").format(identifier, sql.Identifier(READER_ROLE)))
         conn.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(sql.Identifier(SCHEMA)))
         conn.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM {}").format(sql.Identifier(SCHEMA), sql.Identifier(READER_ROLE)))
+        conn.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM PUBLIC").format(sql.Identifier(SCHEMA)))
         conn.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM {}").format(sql.Identifier(SCHEMA), sql.Identifier(READER_ROLE)))
         conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(SCHEMA), sql.Identifier(READER_ROLE)))
-        conn.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM {}").format(sql.Identifier(SCHEMA), sql.Identifier(READER_ROLE)))
-        conn.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(sql.Identifier(SCHEMA), sql.Identifier(READER_ROLE)))
-        conn.execute(sql.SQL("ALTER DEFAULT PRIVILEGES IN SCHEMA {} GRANT SELECT ON TABLES TO {}").format(sql.Identifier(SCHEMA), sql.Identifier(READER_ROLE)))
+        conn.execute(sql.SQL("GRANT SELECT ON {}.demo_release, {}.v_valid_item_financials, {}.v_valid_order_financials TO {}").format(
+            sql.Identifier(SCHEMA), sql.Identifier(SCHEMA), sql.Identifier(SCHEMA), sql.Identifier(READER_ROLE),
+        ))
+        conn.execute(sql.SQL("ALTER DEFAULT PRIVILEGES IN SCHEMA {} REVOKE SELECT ON TABLES FROM {}").format(
+            sql.Identifier(SCHEMA), sql.Identifier(READER_ROLE),
+        ))
 
 
 def initialize() -> None:

@@ -8,12 +8,14 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import settings
+from app.demo_business_policy import reader_policy_violations
 
 
 DEMO_SCHEMA = "ecommerce_demo"
-READER_ROLE = "chatbi_demo_reader"
 EXPECTED_TABLES = {"customers", "products", "orders", "order_items", "refunds", "demo_release"}
 EXPECTED_VIEWS = {"v_item_financials", "v_valid_item_financials", "v_order_financials", "v_valid_order_financials", "v_daily_business_metrics"}
+QUERYABLE_VIEWS = {"v_valid_item_financials", "v_valid_order_financials"}
+REQUIRED_READABLE_OBJECTS = QUERYABLE_VIEWS | {"demo_release"}
 
 
 def _normalized_url(url: str) -> str:
@@ -96,7 +98,13 @@ def get_demo_business_source() -> dict[str, Any]:
                        current_setting('transaction_read_only') = 'on' AS transaction_read_only,
                        to_regnamespace(:schema) IS NOT NULL AS schema_exists,
                        has_database_privilege(current_user, current_database(), 'CREATE') AS database_create,
-                       has_database_privilege(current_user, current_database(), 'TEMP') AS database_temp,
+                       EXISTS (
+                           SELECT 1 FROM pg_database d
+                           CROSS JOIN LATERAL aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) acl
+                           WHERE d.datname = current_database()
+                             AND acl.grantee = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+                             AND acl.privilege_type = 'TEMPORARY'
+                       ) AS database_temp,
                        EXISTS (SELECT 1 FROM pg_auth_members WHERE member = (SELECT oid FROM pg_roles WHERE rolname = current_user)) AS has_role_memberships,
                        EXISTS (
                            SELECT 1 FROM pg_namespace n
@@ -132,25 +140,32 @@ def get_demo_business_source() -> dict[str, Any]:
             objects = sorted(table_names | view_names)
             write_privileges = [priv for priv in ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")]
             writable_objects = [f"{name}:{priv.lower()}" for name in objects for priv in write_privileges if _has_privilege(connection, name, priv)]
-            unreadable_objects = [name for name in objects if not _has_privilege(connection, name, "SELECT")]
-            unsafe_role = (
-                role_name != READER_ROLE
-                or not base["transaction_read_only"]
-                or bool(base["database_create"])
-                or bool(base["database_temp"])
-                or bool(base["has_role_memberships"])
-                or bool(base["has_any_user_schema_create"])
-                or schema_create
-                or bool(role["rolsuper"])
-                or bool(role["rolcreatedb"])
-                or bool(role["rolcreaterole"])
-                or bool(writable_objects)
-                or bool(unreadable_objects)
+            unreadable_required_objects = [
+                name for name in REQUIRED_READABLE_OBJECTS if not _has_privilege(connection, name, "SELECT")
+            ]
+            readable_raw_tables = [
+                name for name in EXPECTED_TABLES - {"demo_release"}
+                if _has_privilege(connection, name, "SELECT")
+            ]
+            policy_violations = reader_policy_violations(
+                role_name=role_name,
+                transaction_read_only=bool(base["transaction_read_only"]),
+                database_create=bool(base["database_create"]),
+                database_temp=bool(base["database_temp"]),
+                has_role_memberships=bool(base["has_role_memberships"]),
+                has_any_user_schema_create=bool(base["has_any_user_schema_create"]),
+                schema_create=schema_create,
+                role_superuser=bool(role["rolsuper"]),
+                role_createdb=bool(role["rolcreatedb"]),
+                role_createrole=bool(role["rolcreaterole"]),
+                writable_objects=writable_objects,
+                unreadable_required_objects=unreadable_required_objects,
+                readable_raw_tables=readable_raw_tables,
             )
-            if unsafe_role:
+            if policy_violations:
                 return _status(
                     "permission_error",
-                    "演示库可连接，但当前账号未通过只读权限检查。请运行授权脚本创建/修复 chatbi_demo_reader；页面不会展示未验证的连接。",
+                    "演示库可连接，但只读账号未通过权限检查。请按授权脚本仅授予两张有效财务视图和 demo_release 的 SELECT 权限；页面不会展示未验证的连接。",
                     database_name=base["database_name"],
                 )
 

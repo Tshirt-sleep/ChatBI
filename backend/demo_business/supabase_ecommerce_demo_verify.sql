@@ -32,9 +32,22 @@ BEGIN
     END IF;
 
     IF NOT has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_item_financials', 'SELECT')
+       OR NOT has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_order_financials', 'SELECT')
+       OR NOT has_table_privilege('chatbi_reader', 'ecommerce_demo.demo_release', 'SELECT')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.orders', 'SELECT')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.order_items', 'SELECT')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.customers', 'SELECT')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.products', 'SELECT')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.refunds', 'SELECT')
        OR has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_item_financials', 'INSERT')
        OR has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_item_financials', 'UPDATE')
        OR has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_item_financials', 'DELETE')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_order_financials', 'INSERT')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_order_financials', 'UPDATE')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_order_financials', 'DELETE')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.demo_release', 'INSERT')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.demo_release', 'UPDATE')
+       OR has_table_privilege('chatbi_reader', 'ecommerce_demo.demo_release', 'DELETE')
        OR has_schema_privilege('chatbi_reader', 'ecommerce_demo', 'CREATE')
        OR has_database_privilege('chatbi_reader', current_database(), 'CREATE') THEN
         RAISE EXCEPTION 'chatbi_reader is missing SELECT-only grants or has an unexpected write privilege.';
@@ -65,7 +78,12 @@ ORDER BY net_sales_amount_cny DESC;
 
 SELECT
     has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_item_financials', 'SELECT') AS can_select_approved_view,
+    has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_order_financials', 'SELECT') AS can_select_order_view,
+    has_table_privilege('chatbi_reader', 'ecommerce_demo.demo_release', 'SELECT') AS can_select_demo_release_metadata,
+    has_table_privilege('chatbi_reader', 'ecommerce_demo.orders', 'SELECT') AS can_select_raw_orders,
     has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_item_financials', 'INSERT') AS can_insert,
+    has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_order_financials', 'INSERT') AS can_insert_order_view,
+    has_table_privilege('chatbi_reader', 'ecommerce_demo.demo_release', 'INSERT') AS can_insert_metadata,
     has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_item_financials', 'UPDATE') AS can_update,
     has_table_privilege('chatbi_reader', 'ecommerce_demo.v_valid_item_financials', 'DELETE') AS can_delete,
     has_schema_privilege('chatbi_reader', 'ecommerce_demo', 'CREATE') AS can_create_schema_objects;

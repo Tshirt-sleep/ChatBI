@@ -22,6 +22,9 @@ def main() -> None:
         raise SystemExit("DEMO_BUSINESS_DATABASE_URL 必须是 PostgreSQL 只读连接。")
     if "chatbi_demo_reader" not in url:
         raise SystemExit("验证必须使用 chatbi_demo_reader 只读账号。")
+    admin_url = os.environ.get("DEMO_BUSINESS_ADMIN_DATABASE_URL", "").strip()
+    if not admin_url:
+        raise SystemExit("验证原始表行数和外键需要设置独立的 DEMO_BUSINESS_ADMIN_DATABASE_URL。")
 
     engine = create_engine(
         url.replace("postgres://", "postgresql+psycopg://", 1).replace("postgresql://", "postgresql+psycopg://", 1),
@@ -29,16 +32,22 @@ def main() -> None:
         connect_args={"connect_timeout": 3, "options": "-c default_transaction_read_only=on -c statement_timeout=5000"},
     )
     expected = calculate_expected(generate_rows())
+    admin_engine = create_engine(
+        admin_url.replace("postgres://", "postgresql+psycopg://", 1).replace("postgresql://", "postgresql+psycopg://", 1),
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 3},
+    )
     try:
         with engine.connect() as connection:
             identity = connection.execute(text("SELECT current_database(), current_user, current_setting('transaction_read_only')")).one()
             assert identity[1] == "chatbi_demo_reader", "连接角色不匹配"
             assert identity[2] == "on", "事务没有以只读模式连接"
 
-            table_names = ["customers", "products", "orders", "order_items", "refunds"]
-            counts = {name: connection.execute(text(f"SELECT count(*) FROM ecommerce_demo.{name}")).scalar_one() for name in table_names}
-            for name, count in counts.items():
-                assert count == expected["rows"][name], f"{name} 行数不匹配：实际 {count}，预期 {expected['rows'][name]}"
+            with admin_engine.connect() as admin_connection:
+                table_names = ["customers", "products", "orders", "order_items", "refunds"]
+                counts = {name: admin_connection.execute(text(f"SELECT count(*) FROM ecommerce_demo.{name}")).scalar_one() for name in table_names}
+                for name, count in counts.items():
+                    assert count == expected["rows"][name], f"{name} 行数不匹配：实际 {count}，预期 {expected['rows'][name]}"
 
             sql_totals = """SELECT COUNT(*) AS valid_order_count,
                        SUM(sales_amount)::numeric(16,2) AS sales_amount,
@@ -68,8 +77,18 @@ def main() -> None:
                 (SELECT count(*) FROM ecommerce_demo.order_items i LEFT JOIN ecommerce_demo.orders o USING (order_id) WHERE o.order_id IS NULL) AS items_without_order,
                 (SELECT count(*) FROM ecommerce_demo.order_items i LEFT JOIN ecommerce_demo.products p USING (product_id) WHERE p.product_id IS NULL) AS items_without_product,
                 (SELECT count(*) FROM ecommerce_demo.refunds r LEFT JOIN ecommerce_demo.order_items i ON i.order_id = r.order_id AND i.order_item_id = r.order_item_id WHERE i.order_item_id IS NULL) AS refunds_without_item"""
-            integrity = connection.execute(text(sql_integrity)).mappings().one()
+            with admin_engine.connect() as admin_connection:
+                integrity = admin_connection.execute(text(sql_integrity)).mappings().one()
             assert all(value == 0 for value in integrity.values()), f"发现悬空引用：{dict(integrity)}"
+
+            try:
+                connection.execute(text("SELECT count(*) FROM ecommerce_demo.orders")).scalar_one()
+            except DBAPIError:
+                raw_table_select_denied = True
+                connection.rollback()
+            else:
+                raw_table_select_denied = False
+            assert raw_table_select_denied, "只读问数账号不应直接读取原始订单表"
 
             denied: list[str] = []
             unsafe_commands = {
@@ -95,8 +114,10 @@ def main() -> None:
             print("实际行数：" + json.dumps(counts, ensure_ascii=False, sort_keys=True))
             print("外键悬空检查：" + json.dumps(dict(integrity), ensure_ascii=False, sort_keys=True))
             print("只读拒绝操作：" + ", ".join(denied))
+            print("原始订单表 SELECT：已拒绝；问数只访问授权语义视图。")
     finally:
         engine.dispose()
+        admin_engine.dispose()
 
 
 if __name__ == "__main__":

@@ -2,9 +2,11 @@
 
 ## 用途与边界
 
-`电商 SQL 演示库` 是独立的 PostgreSQL 业务演示数据库，与 ChatBI 应用数据库（`DATABASE_URL`）分离。仅包含确定性生成的模拟业务数据。服务端通过 `DEMO_BUSINESS_DATABASE_URL` 使用专用只读角色 `chatbi_demo_reader`。当前数据库问数由结构化 QueryPlan 驱动，服务端按白名单语义视图生成确定性 SQL；可选模型 SQL 必须通过只读/AST 校验并与确定性结果核对。首页、仪表盘与问数共用该只读查询层。
+`电商 SQL 演示库` 是独立的 PostgreSQL 业务演示数据库，与 ChatBI 应用数据库（`DATABASE_URL`）分离。仅包含确定性生成的模拟业务数据。服务端通过唯一的 `DEMO_BUSINESS_DATABASE_URL` 使用专用只读角色（本机 `chatbi_demo_reader` 或 Supabase `chatbi_reader`）；所有登录账户共享该数据源，但会话和历史记录按账户隔离。当前数据库问数由结构化 QueryPlan 驱动，服务端按白名单语义视图生成确定性 SQL；可选模型 SQL 必须通过只读/AST 校验并与确定性结果核对。首页、仪表盘与问数共用该只读查询层。
 
 该数据源不是现有内置 CSV 文件演示数据，也不是用户上传文件。它不会设成当前文件数据集，不与文件数据混合或联合，也不是用户自有数据库连接器。未配置/连接失败/初始化不完整/权限不安全时，页面不得显示“已连接”。没有访客粒度数据，因此访客数、转化率不提供。
+
+问数角色仅获准读取 `demo_release` 版本元数据、`v_valid_order_financials` 和 `v_valid_item_financials` 两个语义视图；原始订单、客户、商品、明细、退款表没有直接 SELECT 权限。SQL AST 白名单仍限制模型候选 SQL 只能访问授权视图。
 
 ## 版本与可重复数据
 

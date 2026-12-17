@@ -80,7 +80,7 @@ alembic upgrade head
 
 项目新增了一套独立 PostgreSQL 电商经营模拟数据源，名为“电商 SQL 演示库”。它和 ChatBI 应用数据库 `DATABASE_URL` 使用不同的 PostgreSQL 服务、账号、连接配置和存储卷：应用数据库保存用户/会话/上传集等应用信息；演示业务库保存模拟订单、明细、商品、客户与退款。
 
-数据源管理页面检查该库连接状态并展示表/视图、字段类型、主外键、唯一约束、索引和指标口径。当前问数计划由 DeepSeek 生成，但服务端只允许查询预先授权的语义视图，并用确定性 SQL 独立核对汇总结果；查询仅使用只读 PostgreSQL 账号、绑定参数、只读事务和语句超时。首页、仪表盘及问数结果统一使用此演示数据源。它是模拟业务数据，不代表客户真实经营数据。
+数据源管理页面检查该库连接状态并展示表/视图、字段类型、主外键、唯一约束、索引和指标口径。`DEMO_BUSINESS_DATABASE_URL` 是服务端全局配置：所有登录账户都能看到并选择同一套“电商 SQL 演示库”，无需各自配置连接；账户之间的会话和历史仍相互隔离。当前问数计划由 DeepSeek 生成，但服务端只允许查询预先授权的语义视图，并用确定性 SQL 独立核对汇总结果；查询仅使用只读 PostgreSQL 账号、绑定参数、只读事务和语句超时。首页、仪表盘及问数结果统一使用此演示数据源。它是模拟业务数据，不代表客户真实经营数据。
 
 ### 用户自助 PostgreSQL 数据源
 
@@ -144,10 +144,10 @@ alembic upgrade head
 ### 数据库用户与安全边界
 
 - `DEMO_BUSINESS_ADMIN_DATABASE_URL`：仅存在于 `.env.demo-business`，由初始化脚本使用；不注入 API/前端容器。
-- `DEMO_BUSINESS_DATABASE_URL`：API 使用的 `chatbi_demo_reader` 只读连接；API 不读取管理员 URL/密码。
-- 初始化脚本撤销该数据库 `PUBLIC` 权限及非目标 schema 授权，给 reader 仅授予目标 schema 的 USAGE/SELECT；reader 禁止超级用户、创建数据库/角色，数据库无 CREATE/TEMP 授权，并设置只读事务默认值和 5 秒 statement timeout。
+- `DEMO_BUSINESS_DATABASE_URL`：API 使用的全局只读连接（本机默认 `chatbi_demo_reader`；Supabase 初始化脚本使用 `chatbi_reader`）；API 不读取管理员 URL/密码。该变量配置一次后，所有账户共用同一套演示数据。
+- 初始化脚本撤销 reader 在目标 schema 的其他权限，只授予 `demo_release` 元数据表、`v_valid_item_financials` 与 `v_valid_order_financials` 的 SELECT；原始业务表无 SELECT。reader 禁止超级用户、创建数据库/角色和直接数据库 CREATE/TEMP 授权，并设置只读事务默认值和 5 秒 statement timeout。
 - API 使用 3 秒连接超时、单连接池、只读事务和 5 秒语句超时。接口没有接收连接串、schema、表名或 SQL 的参数，只能读取固定 `ecommerce_demo` 元数据；不返回数据库异常原文。
-- 业务库 schema 使用独立初始化脚本，不经过应用库 Alembic；二者不得配置成同一个数据库。当前 Render 蓝图只配置应用 PostgreSQL，没有自动创建付费业务数据库。部署时需另行创建/配置一套独立 PostgreSQL，并先用管理员初始化、再给 API 配置只读 URL；未配置时页面会如实显示未配置。
+- 业务库 schema 使用独立初始化脚本，不经过应用库 Alembic；二者不得配置成同一个数据库。Render Blueprint 创建应用 PostgreSQL；部署时还需把一套独立业务 PostgreSQL 的只读连接配置到服务端 `DEMO_BUSINESS_DATABASE_URL`。该连接对所有用户共享；未配置或权限未通过时页面会如实显示不可用。
 - seed 脚本不会删除数据。若要重建一个开发库，请先备份并由开发者显式删除专用 `chatbi_demo` 数据库/volume，再重新初始化；不要使用会同时移除应用数据库卷的 `docker compose down -v`。
 
 表粒度、指标边界、退款/有效订单规则、样例 SQL 与预期值详见 [电商 SQL 演示库数据字典](docs/电商SQL演示库数据字典.md)。
