@@ -40,6 +40,8 @@ services:
       DATABASE_URL: postgresql+psycopg://chatbi:chatbi-local-only@db:5432/chatbi
       DEMO_BUSINESS_DATABASE_URL: ${DEMO_BUSINESS_DATABASE_URL_DOCKER:-}
       FRONTEND_ORIGIN: http://localhost:5173
+      PIP_DEFAULT_TIMEOUT: "120"
+      PIP_RETRIES: "5"
     volumes:
       - ./backend:/app/backend
     command: sh -c "pip install -r requirements.txt && alembic upgrade head && python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"

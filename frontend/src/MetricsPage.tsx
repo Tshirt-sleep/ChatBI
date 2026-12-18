@@ -1,4 +1,4 @@
-import { Check, CircleAlert, X } from 'lucide-react'
+import { Check, CircleAlert, Database, X } from 'lucide-react'
 import { DemoBusinessSource } from './api'
 
 type Metric = { id: string; label: string; aliases: string[]; definition: string; formula: string; dependencies: string; available: boolean; reason?: string }
@@ -30,7 +30,7 @@ const unavailableDimensions = [
 export function MetricsPage({ source, loading = false }: { source: DemoBusinessSource | null; loading?: boolean }) {
   const connected = source?.status === 'connected'
   return <div className="metrics-page metrics-page-embedded">
-    <div className="metrics-intro card-surface"><div><strong>电商 SQL 演示库指标语义目录</strong><span className="semantic-profile-source">固定数据源 · 只读</span></div><p>当前问数使用此数据库能力 profile。标准名、常用说法、公式、字段依赖和可用范围与服务端 SQL 语义白名单对应；这里仅供查看。</p></div>
+    <div className="metrics-intro card-surface"><span className="metrics-intro-icon"><Database size={18} /></span><div><strong>电商 SQL 演示库指标语义目录</strong><span className="semantic-profile-source">固定数据源 · 只读</span></div><p>当前问数使用此数据库能力 profile。标准名、常用说法、公式、字段依赖和可用范围与服务端 SQL 语义白名单对应；这里仅供查看。</p></div>
     {loading && <div className="metrics-caveat"><CircleAlert size={14} />正在确认当前演示数据库连接状态；下方目录展示固定的数据源语义配置。</div>}
     {!loading && !connected && <div className="metrics-caveat"><CircleAlert size={14} />数据库当前未连接，以下展示的是配置的语义能力目录；指标查询暂不可用。{source?.message ? ` ${source.message}` : ''}</div>}
     <section className="metrics-section"><div className="metrics-section-heading"><div><h2>经营指标</h2><p>只展示已登记口径；不可用概念会明确说明，不会用相近指标代替。</p></div><span>{metrics.filter((item) => item.available).length} / {metrics.length} 项支持</span></div><div className="metrics-catalog">{metrics.map((item) => <article className="metric-definition-card card-surface" key={item.id}><div className="metric-definition-top"><div><span className="metric-definition-group">{item.id}</span><h3>{item.label}</h3></div><span className={`metric-status ${item.available ? 'available' : 'unavailable'}`}>{item.available ? <><Check size={12} />支持</> : <><X size={12} />暂不支持</>}</span></div><p>{item.definition}</p><div className="metric-alias-row"><small>常用说法</small><span>{item.aliases.join('、')}</span></div><div className="metric-definition-formula"><small>计算口径</small><strong>{item.formula}</strong></div><div className="metric-dependencies"><small>依赖字段 / 语义</small><span>{item.dependencies}</span></div>{item.reason && <div className="metric-definition-note">{item.reason}</div>}</article>)}</div></section>

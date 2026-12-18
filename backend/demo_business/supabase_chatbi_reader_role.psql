@@ -10,7 +10,6 @@ CREATE ROLE chatbi_reader LOGIN
 \password chatbi_reader
 COMMIT;
 \endif
-ALTER ROLE chatbi_reader WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
 ALTER ROLE chatbi_reader SET default_transaction_read_only = on;
 ALTER ROLE chatbi_reader SET statement_timeout = '5s';
 ALTER ROLE chatbi_reader SET lock_timeout = '1s';

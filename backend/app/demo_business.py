@@ -16,6 +16,15 @@ EXPECTED_TABLES = {"customers", "products", "orders", "order_items", "refunds", 
 EXPECTED_VIEWS = {"v_item_financials", "v_valid_item_financials", "v_order_financials", "v_valid_order_financials", "v_daily_business_metrics"}
 QUERYABLE_VIEWS = {"v_valid_item_financials", "v_valid_order_financials"}
 REQUIRED_READABLE_OBJECTS = QUERYABLE_VIEWS | {"demo_release"}
+POLICY_VIOLATION_LABELS = {
+    "unexpected_reader_role": "连接账号不是 chatbi_reader",
+    "transaction_not_read_only": "数据库连接未启用只读事务",
+    "database_or_schema_privilege": "账号仍有创建数据库、临时表或 schema 的权限",
+    "elevated_role_attribute": "账号带有创建数据库、创建角色或超级用户权限",
+    "write_privilege": "账号仍能修改业务表或视图",
+    "required_select_missing": "缺少有效财务视图或 demo_release 的 SELECT 权限",
+    "raw_table_select_granted": "账号可以直接读取原始业务表，应只授权财务视图",
+}
 
 
 def _normalized_url(url: str) -> str:
@@ -163,9 +172,10 @@ def get_demo_business_source() -> dict[str, Any]:
                 readable_raw_tables=readable_raw_tables,
             )
             if policy_violations:
+                details = "；".join(POLICY_VIOLATION_LABELS.get(item, item) for item in policy_violations)
                 return _status(
                     "permission_error",
-                    "演示库可连接，但只读账号未通过权限检查。请按授权脚本仅授予两张有效财务视图和 demo_release 的 SELECT 权限；页面不会展示未验证的连接。",
+                    f"演示库可连接，但只读账号未通过安全检查：{details}。请运行 Supabase 只读授权脚本后刷新状态。",
                     database_name=base["database_name"],
                 )
 
