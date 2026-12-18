@@ -1,5 +1,7 @@
 FROM node:24-alpine AS frontend-build
 WORKDIR /src/frontend
+ARG VITE_AMAP_KEY
+ENV VITE_AMAP_KEY=${VITE_AMAP_KEY}
 COPY frontend/package.json ./package.json
 RUN npm install
 COPY frontend/ ./

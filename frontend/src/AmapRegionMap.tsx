@@ -28,6 +28,34 @@ const regionCenters: Record<string, [number, number]> = {
   华南: [113.26, 23.13],
 }
 
+const regionColors: Record<string, string> = {
+  东北: '#3976c5',
+  华北: '#d46a52',
+  西北: '#8a63bd',
+  华东: '#e19a32',
+  华中: '#36a18a',
+  西南: '#4e91a8',
+  华南: '#cf5d8b',
+}
+
+const provinceRegions: Record<string, string> = {
+  东北: '辽宁省,吉林省,黑龙江省',
+  华北: '北京市,天津市,河北省,山西省,内蒙古自治区',
+  西北: '陕西省,甘肃省,青海省,宁夏回族自治区,新疆维吾尔自治区',
+  华东: '上海市,江苏省,浙江省,安徽省,福建省,江西省,山东省,台湾省',
+  华中: '河南省,湖北省,湖南省',
+  西南: '重庆市,四川省,贵州省,云南省,西藏自治区',
+  华南: '广东省,广西壮族自治区,海南省,香港特别行政区,澳门特别行政区',
+}
+
+const provinceColors = Object.fromEntries(
+  Object.entries(provinceRegions).flatMap(([region, provinces]) =>
+    provinces.split(',').map((province) => [province, regionColors[region]]),
+  ),
+) as Record<string, string>
+
+const provinceFill = (data: { NAME_CHN?: string }) => provinceColors[data.NAME_CHN || ''] || '#eeeaf4'
+
 let amapPromise: Promise<any> | null = null
 
 function loadAmap(key: string) {
@@ -66,7 +94,7 @@ export function AmapRegionMap({ rows, max, metric, selected, onSelect }: Props) 
   useEffect(() => {
     let cancelled = false
     if (!key) {
-      setError('尚未配置高德地图 Key。请在项目根目录 .env 添加 VITE_AMAP_KEY 和 AMAP_SECURITY_JS_CODE，然后重启前端容器。')
+      setError('尚未配置高德地图 Key。请在项目根目录 .env 添加 VITE_AMAP_KEY 和 AMAP_SECURITY_JS_CODE，然后重启前端。部署到 Render 时，请在服务环境变量中设置这两个值并重新部署。')
       setLoading(false)
       return
     }
@@ -93,7 +121,7 @@ export function AmapRegionMap({ rows, max, metric, selected, onSelect }: Props) 
             depth: 1,
             zIndex: 8,
             styles: {
-              fill: () => '#f0ebf8',
+              fill: provinceFill,
               'province-stroke': '#ffffff',
             },
           })
@@ -134,7 +162,7 @@ export function AmapRegionMap({ rows, max, metric, selected, onSelect }: Props) 
       node.className = `amap-region-marker${selected === row.label ? ' selected' : ''}`
       node.style.width = `${size}px`
       node.style.height = `${size}px`
-      node.style.backgroundColor = `rgba(105, 75, 176, ${0.68 + relative * 0.3})`
+      node.style.backgroundColor = regionColors[row.label] || '#6950a8'
       node.setAttribute('aria-label', `${row.label}，${metric?.label || '指标'} ${valueText(row.value, metric?.unit || 'CNY')}`)
       const name = document.createElement('strong')
       name.textContent = row.label
@@ -161,10 +189,8 @@ export function AmapRegionMap({ rows, max, metric, selected, onSelect }: Props) 
     </div>
     <div className="amap-region-legend">
       <strong>{metric?.label || '指标'} · 七大区汇总</strong>
-      <span><i className="region-map-dot low" />较低</span>
-      <span><i className="region-map-dot mid" />中等</span>
-      <span><i className="region-map-dot high" />较高</span>
-      <small>省级边界作为地理参照。圆点表示数据库中七大区汇总值，位置为示意定位；点击圆点筛选大区。当前数据没有省份级指标。</small>
+      <div className="region-map-legend-list">{Object.entries(regionColors).map(([region, color]) => <span key={region}><i className="region-map-dot" style={{ backgroundColor: color }} />{region}</span>)}</div>
+      <small>圆点颜色区分地区，大小表示指标汇总值。位置为示意定位；点击圆点筛选大区。当前数据没有省份级指标。</small>
     </div>
   </div>
 }
