@@ -6,10 +6,12 @@ encrypted in the application database and is never returned by any API.
 from __future__ import annotations
 
 import base64
+from copy import deepcopy
 import hashlib
 import ipaddress
 import re
 import socket
+import time
 from functools import lru_cache
 from typing import Any
 from uuid import uuid4
@@ -27,6 +29,8 @@ MAX_USER_SOURCES = 3
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 WRITE_PRIVILEGES = ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 _MANAGED_ENGINES: set[Engine] = set()
+_SCHEMA_METADATA_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_SCHEMA_METADATA_CACHE_TTL_SECONDS = 180
 
 
 class ManagedSourceError(Exception):
@@ -97,6 +101,18 @@ def validate_database_url_host(url: str) -> str:
         raise ManagedSourceError("invalid_connection_config", "数据库连接配置格式无效。") from exc
     if not host:
         raise ManagedSourceError("invalid_connection_config", "数据库连接配置缺少主机地址。")
+    # Saved connection URLs already contain the address pinned at setup time.
+    # Re-resolving the hostname on every page visit adds latency and can cause
+    # transient status changes when the DNS resolver is slow or unavailable.
+    pinned = parsed.query.get("hostaddr")
+    if pinned:
+        try:
+            address = ipaddress.ip_address(str(pinned))
+        except ValueError as exc:
+            raise ManagedSourceError("invalid_connection_config", "数据库连接中的固定地址无效，请重新保存连接。") from exc
+        if settings.app_env.strip().lower() == "production" and not address.is_global:
+            raise ManagedSourceError("database_host_not_allowed", "生产环境仅允许解析到公网地址的数据库主机；请使用受信任的公网 PostgreSQL TLS 地址。")
+        return url
     address = validate_database_host(host)
     # Preserve the hostname for PostgreSQL TLS name handling while pinning the
     # resolved address to prevent DNS rebinding between validation and connect.
@@ -132,6 +148,7 @@ def clear_connection_pools() -> None:
         engine.dispose()
     _MANAGED_ENGINES.clear()
     _engine.cache_clear()
+    _SCHEMA_METADATA_CACHE.clear()
     try:
         from app.sql_query_service import clear_managed_engine_cache
         clear_managed_engine_cache()
@@ -179,6 +196,21 @@ def inspect_schema(url: str, schema: str) -> dict[str, Any]:
         raise
     except SQLAlchemyError as exc:
         raise ManagedSourceError("connection_failed", "无法连接该 PostgreSQL 数据源或读取指定 schema；请核对地址、网络、权限和 schema。") from exc
+
+
+def inspect_schema_cached(url: str, schema: str, *, force: bool = False) -> dict[str, Any]:
+    """Reuse schema metadata between page visits; explicit refreshes bypass the cache."""
+    cache_key = hashlib.sha256(f"{url}\0{schema}".encode("utf-8")).hexdigest()
+    cached = _SCHEMA_METADATA_CACHE.get(cache_key)
+    now = time.monotonic()
+    if not force and cached and cached[0] > now:
+        return deepcopy(cached[1])
+    result = inspect_schema(url, schema)
+    _SCHEMA_METADATA_CACHE[cache_key] = (now + _SCHEMA_METADATA_CACHE_TTL_SECONDS, deepcopy(result))
+    if len(_SCHEMA_METADATA_CACHE) > 32:
+        oldest = min(_SCHEMA_METADATA_CACHE, key=lambda key: _SCHEMA_METADATA_CACHE[key][0])
+        _SCHEMA_METADATA_CACHE.pop(oldest, None)
+    return deepcopy(result)
 
 
 def test_connection(url: str, schema: str) -> dict[str, Any]:
@@ -279,16 +311,16 @@ def source_profile(source: ManagedPostgresSource, *, require_enabled: bool = Tru
     return {"id": source.id, "name": source.name, "source_type": "managed_postgresql", "simulated": False, "schema": source.schema_name, "relation": validate_identifier(source.approved_relation, "查询视图"), "metrics": metrics_out, "dimensions": dims_out, "unavailable_metrics": {"visitor_count": "当前授权语义视图未确认访客指标。", "conversion_rate": "当前授权语义视图未确认访客数与转化率口径。"}, "order_id_column": order_id, "authorized_columns": allowed_columns, "database_url": source_url(source)}
 
 
-def public_source_status(db: Session, source: ManagedPostgresSource | None, is_owner: bool = True) -> dict[str, Any]:
+def public_source_status(db: Session, source: ManagedPostgresSource | None, is_owner: bool = True, *, refresh_status: bool = False) -> dict[str, Any]:
     if source is None:
         return {"id": None, "name": "", "status": "not_configured", "is_owner": False, "schema": None, "relation": None, "mapping_confirmed": False, "business_view_semantics_confirmed": False, "query_enabled": False, "order_id_column": None, "grain": None, "metrics": [], "dimensions": [], "tables": [], "message": "数据源不存在或无权访问。"}
     status = "ready" if source.mapping_confirmed and source.approved_relation and source.query_enabled else "validation_required" if source.mapping_confirmed and source.approved_relation else "mapping_required"
     metadata = {}
     try:
         if is_owner:
-            metadata = inspect_schema(source_url(source), source.schema_name)
+            metadata = inspect_schema_cached(source_url(source), source.schema_name, force=refresh_status)
         elif status == "ready":
-            metadata = inspect_schema(source_url(source), source.schema_name)
+            metadata = inspect_schema_cached(source_url(source), source.schema_name, force=refresh_status)
             metadata["objects"] = [item for item in metadata["objects"] if item["name"] == source.approved_relation]
     except ManagedSourceError as exc:
         status, message = "unavailable", exc.message

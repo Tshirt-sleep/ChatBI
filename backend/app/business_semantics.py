@@ -209,24 +209,72 @@ def retrieve_business_context(
     question: str,
     *,
     account_aliases: dict[str, list[str]] | None = None,
+    account_ambiguities: list[dict[str, Any]] | None = None,
+    resolved_terms: dict[str, str] | None = None,
+    custom_metrics: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Retrieve only vocabulary relevant to one question, with auditable sources."""
     account_aliases = account_aliases or {}
+    resolved_terms = {normalize_term(term): concept_id for term, concept_id in (resolved_terms or {}).items()}
     matched: list[dict[str, str]] = []
     concepts: set[str] = set()
     matched_alias_ids: dict[str, set[str]] = defaultdict(set)
+    # An explicit account alias is authoritative within that account. If a
+    # custom term overlaps a built-in alias for another metric (for example,
+    # the user maps "GP" to sales_amount), do not also apply the built-in
+    # interpretation. Collisions between multiple account mappings remain
+    # visible and are handled by the planner's clarification guard.
+    account_alias_targets: dict[str, set[str]] = defaultdict(set)
+    for semantic_id, aliases in account_aliases.items():
+        for alias in aliases:
+            normalized = normalize_term(alias)
+            if len(normalized) >= 2:
+                account_alias_targets[normalized].add(semantic_id)
     metric_by_key = {metric["key"]: metric for metric in METRICS}
+    custom_metric_by_key = {str(item.get("id")): item for item in (custom_metrics or []) if item.get("id")}
+    metric_by_key.update({key: {"key": key, "aliases": []} for key in custom_metric_by_key})
+    normalized_question = normalize_term(question)
     for key in dict.fromkeys([*metric_by_key, *EXTRA_ALIASES]):
         metric = metric_by_key.get(key, {})
         aliases = [*metric.get("aliases", []), *EXTRA_ALIASES.get(key, ())]
         for alias in _question_mentions(question, aliases):
-            matched.append({"term": alias, "concept_id": key, "source": "built_in"})
+            normalized_alias = normalize_term(alias)
+            # Prefer the user's complete custom alias over a shorter built-in
+            # term embedded inside it (e.g. "验收销售额" contains "销售额").
+            # Otherwise both concepts reach the planner and it can select the
+            # standard sales metric instead of the custom one.
+            covered_by_longer_account_alias = any(
+                len(account_term) > len(normalized_alias)
+                and normalized_alias in account_term
+                and account_term in normalized_question
+                for account_term in account_alias_targets
+            )
+            if covered_by_longer_account_alias:
+                continue
+            if normalized_alias in resolved_terms and resolved_terms[normalized_alias] != key:
+                continue
+            if normalized_alias in account_alias_targets and normalized_alias not in resolved_terms:
+                continue
+            matched.append({"term": alias, "concept_id": key, "source": "clarification" if normalized_alias in resolved_terms else "built_in"})
             concepts.add(key)
-            matched_alias_ids[normalize_term(alias)].add(key)
+            matched_alias_ids[normalized_alias].add(key)
         for alias in _question_mentions(question, account_aliases.get(key, [])):
-            matched.append({"term": alias, "concept_id": key, "source": "account_alias"})
+            normalized_alias = normalize_term(alias)
+            if normalized_alias in resolved_terms and resolved_terms[normalized_alias] != key:
+                continue
+            matched.append({"term": alias, "concept_id": key, "source": "clarification" if normalized_alias in resolved_terms else "account_alias"})
             concepts.add(key)
-            matched_alias_ids[normalize_term(alias)].add(key)
+            matched_alias_ids[normalized_alias].add(key)
+
+    for normalized_term, concept_id in resolved_terms.items():
+        if normalized_term not in normalize_term(question):
+            continue
+        if concept_id not in metric_by_key and concept_id not in DIMENSION_SEMANTICS:
+            continue
+        if not any(normalize_term(item["term"]) == normalized_term and item["concept_id"] == concept_id for item in matched):
+            matched.append({"term": normalized_term, "concept_id": concept_id, "source": "clarification"})
+            concepts.add(concept_id)
+            matched_alias_ids[normalized_term].add(concept_id)
 
     # Relative time language semantically refers to the confirmed date dimension.
     if re.search(r"(?:最近|近|过去|前)\s*\d+\s*(?:天|日|周|个月|月|年)|(?:本|上|去年|今年)(?:周|月|季度|年)|趋势|按日|按天|按周|按月", question):
@@ -238,6 +286,8 @@ def retrieve_business_context(
     for term, item in AMBIGUOUS_TERMS.items():
         norm_term = normalize_term(term)
         if norm_term not in norm_question:
+            continue
+        if norm_term in resolved_terms:
             continue
         starts: list[int] = []
         cursor = 0
@@ -261,8 +311,30 @@ def retrieve_business_context(
         ambiguous.append({"term": term, "candidate_ids": item["concept_ids"], "clarifying_question": item["clarifying_question"]})
         matched.append({"term": term, "concept_id": "ambiguous", "source": "built_in"})
 
+    for item in account_ambiguities or []:
+        term = str(item.get("term", "")).strip()
+        normalized_term = normalize_term(term)
+        if not normalized_term or normalized_term not in norm_question:
+            continue
+        if normalized_term in resolved_terms:
+            continue
+        candidate_ids = [key for key in item.get("concept_ids", []) if key in metric_by_key]
+        if not candidate_ids:
+            continue
+        if any(entry.get("term") == term for entry in ambiguous):
+            continue
+        candidate_labels = [custom_metric_by_key.get(key, {}).get("label") or METRIC_LABELS.get(key, key) for key in candidate_ids]
+        options = "、".join(dict.fromkeys(candidate_labels))
+        ambiguous.append({
+            "term": term,
+            "candidate_ids": candidate_ids,
+            "clarifying_question": f"你提到的“{term}”可能指{options}。你想按哪个指标查询？请回复指标名称。",
+        })
+        matched.append({"term": term, "concept_id": "ambiguous", "source": "account_semantic"})
+
     unsupported = next((message for term, message in UNSUPPORTED_TERMS.items() if normalize_term(term) in norm_question), None)
     definitions = {key: value for key, value in METRIC_SEMANTICS.items() if key in concepts}
+    definitions.update({key: {"kind": "metric", "definition": item.get("definition", ""), "custom": True} for key, item in custom_metric_by_key.items() if key in concepts})
     definitions.update({key: value for key, value in DIMENSION_SEMANTICS.items() if key in concepts})
     collisions = [
         {"term": term, "concept_ids": sorted(ids)}
@@ -294,3 +366,50 @@ def detect_alias_collisions(question: str, account_aliases: dict[str, list[str]]
             by_term[normalized].add(key)
             display[normalized] = term
     return [{"term": display[term], "concept_ids": sorted(keys)} for term, keys in by_term.items() if len(keys) > 1]
+
+
+def resolve_business_clarification(
+    ambiguities: list[dict[str, Any]],
+    collisions: list[dict[str, Any]],
+    reply: str,
+    *,
+    account_aliases: dict[str, list[str]] | None = None,
+) -> dict[str, str]:
+    """Resolve only ambiguity terms whose clarification names one candidate clearly."""
+    normalized_reply = normalize_term(reply)
+    if not normalized_reply:
+        return {}
+    account_aliases = account_aliases or {}
+    metric_by_key = {metric["key"]: metric for metric in METRICS}
+    records = [*ambiguities, *collisions]
+    resolved: dict[str, str] = {}
+    for item in records:
+        term = str(item.get("term", "")).strip()
+        normalized_term = normalize_term(term)
+        candidates = item.get("candidate_ids") or item.get("concept_ids") or []
+        if not term or not normalized_term or len(candidates) < 2:
+            continue
+        candidate_matches: list[tuple[int, str]] = []
+        for concept_id in candidates:
+            aliases = [METRIC_LABELS.get(concept_id, ""), DIMENSION_LABELS.get(concept_id, "")]
+            metric = metric_by_key.get(concept_id)
+            if metric:
+                aliases.extend(metric.get("aliases", []))
+            aliases.extend(EXTRA_ALIASES.get(concept_id, ()))
+            aliases.extend(account_aliases.get(concept_id, []))
+            lengths = [
+                len(normalized_alias)
+                for alias in aliases
+                if (normalized_alias := normalize_term(str(alias)))
+                and normalized_alias != normalized_term
+                and normalized_alias in normalized_reply
+            ]
+            if lengths:
+                candidate_matches.append((max(lengths), concept_id))
+        if not candidate_matches:
+            continue
+        longest = max(length for length, _ in candidate_matches)
+        selected = {concept_id for length, concept_id in candidate_matches if length == longest}
+        if len(selected) == 1:
+            resolved[term] = next(iter(selected))
+    return resolved

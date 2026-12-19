@@ -35,7 +35,7 @@ VIEW_COLUMNS = {
     "v_item_financials": {"order_id", "order_date", "sales_channel", "sales_region", "product_name", "category", "line_amount", "confirmed_refund_amount", "net_sales_amount", "contribution_profit"},
     "v_daily_business_metrics": {"order_date", "sales_channel", "sales_region", "valid_order_count", "sales_amount", "refund_amount", "net_sales_amount", "contribution_profit"},
 }
-ALLOWED_FUNCTIONS = {"COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "NULLIF", "ROUND", "CAST", "DATE_TRUNC", "TIMESTAMP_TRUNC", "EXTRACT", "LOWER", "UPPER"}
+ALLOWED_FUNCTIONS = {"COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "NULLIF", "ROUND", "CAST", "DATE_TRUNC", "TIMESTAMP_TRUNC", "EXTRACT", "LOWER", "UPPER", "CASE", "IF"}
 _SOURCE_ENGINES = set()
 DIMENSION_COLUMNS = {key: item["column"] for key, item in SQL_DEMO_PROFILE["dimensions"].items()}
 METRIC_EXPRESSIONS = {
@@ -168,6 +168,9 @@ def validate_sql(sql: str, source_profile: dict[str, Any] | None = None) -> str:
 
 def _uses_item_grain(plan: Any, source_profile: dict[str, Any] | None = None) -> bool:
     dimensions = _profile(source_profile)["dimensions"]
+    metric_profiles = _profile(source_profile)["metrics"]
+    if any(metric_profiles.get(key, {}).get("grain") == "item" for key in plan.metric_ids):
+        return True
     item_dimensions = {
         key for key, value in dimensions.items()
         if value.get("grain") == "item"
@@ -226,13 +229,18 @@ def compile_plan_sql(plan: Any, start_date: str | None, end_date: str | None, so
     if len(dimensions) > 2 or any(dimension not in dimension_profiles for dimension in dimensions):
         raise SQLQueryError("unsupported_dimension", "当前数据源未确认计划中的分组维度。")
     uses_item_grain = _uses_item_grain(plan, profile)
+    custom_grains = {metric_profiles[key].get("grain") for key in metrics if metric_profiles[key].get("custom")}
+    if len(custom_grains) > 1:
+        raise SQLQueryError("incompatible_metric_grains", "不能在同一条查询中合并订单粒度和商品明细粒度的自定义指标。请分开查询。")
+    params: dict[str, Any] = {}
+    for key in metrics:
+        params.update(metric_profiles[key].get("parameters", {}))
     if profile.get("relation"):
         schema, source = profile["schema"], profile["relation"]
     else:
         schema = DEMO_SCHEMA
         source = "v_valid_item_financials" if uses_item_grain else "v_valid_order_financials"
     table_ref = f'{schema}.{source}'
-    params: dict[str, Any] = {}
     clauses: list[str] = []
     if start_date and end_date:
         date_column = dimension_profiles.get("date", {}).get("column")
@@ -351,7 +359,7 @@ def count_matching_rows(plan: Any, prepared: dict[str, Any], source_profile: dic
         schema, source_view = profile["schema"], profile["relation"]
     else:
         schema = DEMO_SCHEMA
-        source_view = "v_valid_item_financials" if any(d in {"category", "product"} for d in plan.group_by) or any(f.dimension_id in {"category", "product"} for f in plan.filters) else "v_valid_order_financials"
+        source_view = "v_valid_item_financials" if _uses_item_grain(plan, profile) else "v_valid_order_financials"
     clauses = []
     if start_text and end_text:
         clauses.append(f'"{profile["dimensions"]["date"]["column"]}" BETWEEN :date_start AND :date_end')
@@ -558,8 +566,9 @@ def _assemble_query_result(plan: Any, prepared: dict[str, Any], candidate_summar
     if not groups and plan.group_by: limitations.append("当前筛选和时间范围内没有匹配记录。")
     chart_type = plan.chart_type
     if plan.group_by and chart_type in {"none", "metric"}: chart_type = "bar"
-    chart = None if chart_type in {"none", "table"} else {"type": chart_type, "x_key": plan.group_by[0] if plan.group_by else None, "x_label": dimension_labels.get(plan.group_by[0], "") if plan.group_by else "", "series": [{"metric_id": key, "label": METRIC_LABELS[key]} for key in plan.metric_ids], "data": [{"label": " / ".join(str(value) for value in group["dimensions"].values()) if group["dimensions"] else METRIC_LABELS[plan.metric_ids[0]], **group["metrics"]} for group in groups]}
-    return {"dataset": {"id": profile["id"], "name": profile["name"], "mode": profile["source_type"]}, "period": {"start": start.isoformat() if start else None, "end": end.isoformat() if end else None, "kind": period_kind}, "previous_period": {"start": previous_start.isoformat(), "end": previous_end.isoformat(), "comparison": plan.comparison, "matching_rows": previous_result["sample_scope"]["matching_rows"]} if previous_result else None, "filters": [{"dimension_id": item.dimension_id, "label": dimension_labels.get(item.dimension_id, item.dimension_id), "operator": item.operator, "value": item.value} for item in plan.filters], "metrics": {key: {"label": METRIC_LABELS.get(key, key), "value": metrics[key], "unit": profile["metrics"][key]["unit"], "formula": profile["metrics"][key]["formula"]} for key in plan.metric_ids}, "comparison": comparison_values, "groups": groups, "drivers": groups[:5], "chart": chart, "details": None, "sample_scope": {"matching_rows": int(matching_rows), "dataset_rows": None, "date_field": profile["dimensions"].get("date", {}).get("column")}, "limitations": limitations, "available_metric_ids": list(profile["metrics"]), "query_trace": {"sql_generated_by_model": generated, "summary_sql": candidate_total, "group_sql": candidate_group, "parameters": params, "candidate_attempts": sql_attempts, "candidate_result_verified": generated and not mismatch, "fallback_reason": fallback_reason}}
+    metric_labels = {key: profile["metrics"][key].get("label") or METRIC_LABELS.get(key, key) for key in plan.metric_ids}
+    chart = None if chart_type in {"none", "table"} else {"type": chart_type, "x_key": plan.group_by[0] if plan.group_by else None, "x_label": dimension_labels.get(plan.group_by[0], "") if plan.group_by else "", "series": [{"metric_id": key, "label": metric_labels[key]} for key in plan.metric_ids], "data": [{"label": " / ".join(str(value) for value in group["dimensions"].values()) if group["dimensions"] else metric_labels[plan.metric_ids[0]], **group["metrics"]} for group in groups]}
+    return {"dataset": {"id": profile["id"], "name": profile["name"], "mode": profile["source_type"]}, "period": {"start": start.isoformat() if start else None, "end": end.isoformat() if end else None, "kind": period_kind}, "previous_period": {"start": previous_start.isoformat(), "end": previous_end.isoformat(), "comparison": plan.comparison, "matching_rows": previous_result["sample_scope"]["matching_rows"]} if previous_result else None, "filters": [{"dimension_id": item.dimension_id, "label": dimension_labels.get(item.dimension_id, item.dimension_id), "operator": item.operator, "value": item.value} for item in plan.filters], "metrics": {key: {"label": metric_labels[key], "value": metrics[key], "unit": profile["metrics"][key]["unit"], "formula": profile["metrics"][key]["formula"]} for key in plan.metric_ids}, "comparison": comparison_values, "groups": groups, "drivers": groups[:5], "chart": chart, "details": None, "sample_scope": {"matching_rows": int(matching_rows), "dataset_rows": None, "date_field": profile["dimensions"].get("date", {}).get("column")}, "limitations": limitations, "available_metric_ids": list(profile["metrics"]), "query_trace": {"sql_generated_by_model": generated, "summary_sql": candidate_total, "group_sql": candidate_group, "parameters": params, "candidate_attempts": sql_attempts, "candidate_result_verified": generated and not mismatch, "fallback_reason": fallback_reason}}
 
 
 def run_plan(plan: Any, sql_generator=None, *, source_profile: dict[str, Any] | None = None, on_stage=None) -> dict[str, Any]:

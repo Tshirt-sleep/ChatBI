@@ -1,6 +1,6 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ArrowDown, ArrowRight, Check, CircleAlert, Clock3, Database, FileChartColumn, FileText, Heart, LoaderCircle, MessageCircle, Plus, Send, Sparkles, Table2 } from 'lucide-react'
+import { ArrowDown, ArrowRight, Check, CircleAlert, Clock3, Database, FileChartColumn, FileText, Heart, LoaderCircle, MessageCircle, Plus, Send, Sparkles, Table2, Trash2 } from 'lucide-react'
 import { api, AskProgressEvent, AskResponse, ConversationInfo, ManagedPostgresSource, QueryResult, QueryTurnInfo } from './api'
 import { ColumnChart } from './ColumnChart'
 import { PieChart } from './PieChart'
@@ -129,6 +129,17 @@ export function AskPage({ aiConfigured, userMode }: { aiConfigured: boolean; use
     } finally { setBusy(false) }
   }
 
+  const deleteConversation = async (item: ConversationInfo) => {
+    if (!window.confirm(`删除对话“${item.title}”？此操作无法撤销。`)) return
+    try {
+      await api.deleteConversation(item.id)
+      setConversations((items) => items.filter((conversation) => conversation.id !== item.id))
+      if (activeConversation?.id === item.id) startNew()
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '删除对话失败，请重试。')
+    }
+  }
+
   const sendQuestion = async (event?: FormEvent, suggestion?: string) => {
     event?.preventDefault()
     const text = (suggestion ?? question).trim()
@@ -205,7 +216,7 @@ export function AskPage({ aiConfigured, userMode }: { aiConfigured: boolean; use
     {notice && <div className="ask-notice" role="status"><Check size={14} />{notice}<button onClick={() => setNotice('')} aria-label="关闭提示">×</button></div>}
     {isLegacySnapshot && <div className="legacy-snapshot-note" role="status"><CircleAlert size={15} /><span>这是旧 CSV/XLSX 数据集生成的历史分析快照。它不会读取当前 SQL 数据库，也不能继续追问；点击“新建对话”即可基于电商 SQL 演示库提问。</span><button className="button button-soft" onClick={startNew}>新建数据库问数</button></div>}
     <div className={`ask-workspace ${showHistory ? '' : 'history-collapsed'}`}>
-      {showHistory && <aside className="ask-history card-surface"><div className="ask-history-head"><strong>最近对话</strong><button className="icon-button" onClick={reloadConversations} aria-label="刷新历史"><ArrowDown size={14} /></button></div><button className="ask-new-thread" onClick={startNew}><Plus size={14} />开始新对话</button><div className="ask-history-list">{conversations.length ? conversations.map((item) => <button key={item.id} className={`ask-history-item ${activeConversation?.id === item.id ? 'active' : ''}`} onClick={() => void openConversation(item)}><MessageCircle size={14} /><span><strong>{item.title}</strong><small>{item.dataset_name} · {item.turn_count} 轮</small></span></button>) : <div className="ask-history-empty">提问后，对话会自动保存在这里。</div>}</div></aside>}
+      {showHistory && <aside className="ask-history card-surface"><div className="ask-history-head"><strong>最近对话</strong><button className="icon-button" onClick={reloadConversations} aria-label="刷新历史"><ArrowDown size={14} /></button></div><button className="ask-new-thread" onClick={startNew}><Plus size={14} />开始新对话</button><div className="ask-history-list">{conversations.length ? conversations.map((item) => <div key={item.id} className={`ask-history-item ${activeConversation?.id === item.id ? 'active' : ''}`}><button className="ask-history-open" onClick={() => void openConversation(item)}><MessageCircle size={14} /><span><strong>{item.title}</strong><small>{item.dataset_name} · {item.turn_count} 轮</small></span></button><button type="button" className="ask-history-delete" aria-label={`删除对话：${item.title}`} title="删除对话" onClick={() => void deleteConversation(item)}><Trash2 size={14} /></button></div>) : <div className="ask-history-empty">提问后，对话会自动保存在这里。</div>}</div></aside>}
       <section className="ask-main card-surface" data-tour="ask-main">
         <div className="ask-main-toolbar"><div className="ask-main-context"><span className="ask-live-dot" />{activeConversation ? activeConversation.dataset_name : selectedSourceId === 'ecommerce-sql-demo-v1' ? '电商 SQL 演示库' : managedSources.find((item) => item.id === selectedSourceId)?.name || 'PostgreSQL 数据源'}<small>{isLegacySnapshot ? '历史文件快照 · 只读' : selectedSourceId === 'ecommerce-sql-demo-v1' ? '模拟数据 · 只读' : '个人数据源 · 只读'}</small></div><button className="ask-history-toggle" onClick={() => setShowHistory((value) => !value)}>{showHistory ? '隐藏历史' : '显示历史'}</button></div>
         <div className="ask-thread" ref={scrollRef}>
@@ -215,7 +226,7 @@ export function AskPage({ aiConfigured, userMode }: { aiConfigured: boolean; use
           {busy && <div className="ask-progress-panel" role="status" aria-live="polite"><div className="ask-progress-heading"><span className="ask-ai-icon"><Sparkles size={14} /></span><div><strong>正在查询 · {progressLabels[progressEvents.filter((item) => item.status === 'running').at(-1)?.node || 'request_received']}</strong><small>以下状态来自服务端问数工作流实时事件。</small></div><LoaderCircle size={16} className="spin-icon" /></div><ol>{progressEvents.map((item, index) => <li className={`ask-progress-item is-${item.status}`} key={`${item.node}-${index}`}><span className="ask-progress-dot">{item.status === 'completed' ? <Check size={11} /> : item.status === 'running' ? <LoaderCircle size={11} className="spin-icon" /> : item.status === 'failed' ? <CircleAlert size={11} /> : index + 1}</span><span>{progressLabels[item.node] || item.node}</span><small>{progressStatusLabel(item.status)}{item.duration_ms != null ? ` · ${item.duration_ms} ms` : ''}</small></li>)}</ol></div>}
         </div>
         {pendingClarification && <div className="ask-clarification-controls"><span>当前有一条待确认的问题。你可以补充回答，或取消后直接作为新问题发送。</span><button type="button" className={clarificationReplyTo === latestTurn?.id ? 'active' : ''} onClick={() => setClarificationReplyTo(latestTurn?.id || null)}>回答这条澄清</button><button type="button" onClick={() => void cancelClarification()}>取消澄清</button><button type="button" onClick={() => setClarificationReplyTo(null)}>作为新问题</button></div>}
-        <form className="ask-composer" onSubmit={(event) => void sendQuestion(event)}><textarea value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={onComposerKeyDown} placeholder={isLegacySnapshot ? '历史文件分析为只读快照，请新建对话查询当前数据库…' : clarificationReplyTo ? '请回答上方澄清问题…' : '例如：最近 30 天净销售额比之前 30 天变化多少？'} rows={2} maxLength={2000} aria-label="输入经营分析问题" disabled={isLegacySnapshot} /><div className="ask-composer-foot"><span><Clock3 size={12} />{isLegacySnapshot ? '当前历史快照不能继续查询' : clarificationReplyTo ? '本条回复将绑定到待确认轮次' : `当前数据源：${selectedSourceId === 'ecommerce-sql-demo-v1' ? '电商 SQL 演示库' : managedSources.find((item) => item.id === selectedSourceId)?.name || 'PostgreSQL'}；默认最近 30 天，可指定全部时间或自定义日期`}</span><button className="button button-primary" type="submit" disabled={busy || isLegacySnapshot || !question.trim()}>{busy ? <LoaderCircle size={15} className="spin-icon" /> : <Send size={15} />}发送</button></div></form>
+        <form className="ask-composer" onSubmit={(event) => void sendQuestion(event)}><textarea value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={onComposerKeyDown} placeholder={isLegacySnapshot ? '历史文件分析为只读快照，请新建对话查询当前数据库…' : clarificationReplyTo ? '请回答上方澄清问题…' : '例如：最近 30 天净销售额比之前 30 天变化多少？'} rows={2} maxLength={2000} aria-label="输入经营分析问题" disabled={isLegacySnapshot} /><div className="ask-composer-foot"><span><Clock3 size={12} />{isLegacySnapshot ? '当前历史快照不能继续查询' : clarificationReplyTo ? '本条回复将绑定到待确认轮次' : `当前数据源：${selectedSourceId === 'ecommerce-sql-demo-v1' ? '电商 SQL 演示库' : managedSources.find((item) => item.id === selectedSourceId)?.name || 'PostgreSQL'}；请说明时间范围，未指定时会先向你确认`}</span><button className="button button-primary" type="submit" disabled={busy || isLegacySnapshot || !question.trim()}>{busy ? <LoaderCircle size={15} className="spin-icon" /> : <Send size={15} />}发送</button></div></form>
       </section>
     </div>
   </div>
@@ -227,7 +238,7 @@ function TurnView({ turn, onFollowUp, onFavorite, onReport, readOnlySnapshot = f
   const isQuery = turn.status === 'query' && Boolean(result?.metrics)
   return <article className="ask-turn">
     <div className="ask-user-message"><span className="ask-user-avatar">我</span><div><small>你的问题</small><p>{turn.question}</p></div></div>
-    <div className="ask-assistant-message"><span className="ask-ai-icon"><Sparkles size={14} /></span><div className="ask-answer-body"><div className="ask-answer-label">ChatBI 分析 <span>· {readOnlySnapshot ? '历史快照结果' : turn.status === 'error' ? '未完成' : turn.status === 'clarify' ? '需要确认' : turn.status === 'unsupported' ? '当前数据不支持' : '真实数据结果'}</span></div><p className="ask-conclusion">{answer?.conclusion || '没有生成解释文本。'}</p>
+    <div className="ask-assistant-message"><span className="ask-ai-icon"><Sparkles size={14} /></span><div className="ask-answer-body"><div className="ask-answer-label">ChatBI 分析 <span>· {readOnlySnapshot ? '历史快照结果' : turn.status === 'error' ? '未完成' : turn.status === 'clarify' ? '需要确认' : turn.status === 'unsupported' && turn.context.response_kind === 'semantic_explanation' ? '指标口径说明' : turn.status === 'unsupported' ? '当前数据不支持' : '真实数据结果'}</span></div><p className="ask-conclusion">{answer?.conclusion || '没有生成解释文本。'}</p>
       {answer?.key_changes?.length > 0 && <AnswerList title="关键变化" items={answer.key_changes} />}
       {answer?.drivers?.length > 0 && <AnswerList title="贡献因素" items={answer.drivers} />}
       {answer?.trend_evidence?.length > 0 && <AnswerList title="趋势证据" items={answer.trend_evidence} />}

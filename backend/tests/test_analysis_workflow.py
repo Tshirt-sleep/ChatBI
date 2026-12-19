@@ -165,6 +165,31 @@ class ClarificationBindingTests(unittest.TestCase):
 
 
 class ExplanationFallbackTests(unittest.TestCase):
+    def test_explainer_receives_authoritative_resolved_alias_context(self):
+        import json
+        from app import analysis_service
+
+        model_response = json.dumps({
+            "conclusion": "GP 按当前账户配置对应销售额。",
+            "key_changes": [], "drivers": [], "trend_evidence": [],
+            "limitations": [], "follow_up_questions": [],
+        }, ensure_ascii=False)
+        semantics = {
+            "metric_ids": ["sales_amount"],
+            "metrics": [{"id": "sales_amount", "label": "销售额"}],
+            "dimension_ids": [],
+            "matched_terms": [{"term": "GP", "concept_id": "sales_amount", "source": "account_alias"}],
+        }
+        result = {"metrics": {"sales_amount": {"value": 12.5}}, "groups": [], "limitations": []}
+        with patch.object(analysis_service, "_call_model", return_value=model_response) as model_call:
+            answer, warning = _explain("最近30天的GP是多少？", result, semantics)
+
+        self.assertIsNone(warning)
+        self.assertIn("销售额", answer["conclusion"])
+        payload = model_call.call_args.args[1]
+        self.assertEqual(payload["resolved_semantics"], semantics)
+        self.assertEqual(payload["verified_result"]["metrics"]["sales_amount"]["value"], 12.5)
+
     def test_model_failures_preserve_verified_result_with_warning(self):
         from app import analysis_service
 
@@ -193,10 +218,10 @@ class ExplanationFallbackTests(unittest.TestCase):
 class SQLDemoPlanBoundaryTests(unittest.TestCase):
     def test_unavailable_generic_dimensions_in_model_plan_are_rejected(self):
         dimensions = {key: key for key in ("date", "region", "channel", "category", "product")}
-        forged = {"status":"query", "metric_ids":["net_sales_amount"], "time_range":{"kind":"all"}, "comparison":"none", "filters":[], "group_by":["city"], "sort":None, "limit":10, "request_detail":False, "chart_type":"bar", "clarifying_question":None, "reason":None}
+        forged = {"status":"query", "metric_ids":["net_sales_amount"], "time_range":{"kind":"last_n_days", "days":30}, "comparison":"none", "filters":[], "group_by":["city"], "sort":None, "limit":10, "request_detail":False, "chart_type":"bar", "clarifying_question":None, "reason":None}
         with patch("app.analysis_service._call_model", return_value=__import__("json").dumps(forged)):
             with self.assertRaises(AnalysisFailure) as raised:
-                _make_plan("按城市统计净销售额", None, {}, dimensions, [], sql_mode=True, question_vocabulary={"matched_concept_ids": [], "matched_terms": []})
+                _make_plan("最近30天按城市统计净销售额", None, {}, dimensions, [], sql_mode=True, question_vocabulary={"matched_concept_ids": [], "matched_terms": []})
         self.assertEqual(raised.exception.code, "unknown_dimension")
 
 

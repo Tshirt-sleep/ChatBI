@@ -28,14 +28,16 @@ export function ManagedPostgresPanel({ managementEnabled = true }: { managementE
   const [resultsVerified, setResultsVerified] = useState(false)
   const [isolationVerified, setIsolationVerified] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [loadingSources, setLoadingSources] = useState(true)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const source = sources.find((item) => item.id === selectedSourceId) || emptySource
   const columns = useMemo(() => source.tables.find((item) => item.name === relation)?.columns ?? [], [relation, source.tables])
 
-  const refresh = async (preferredId?: string) => {
+  const refresh = async (preferredId?: string, force = false) => {
+    setLoadingSources(true)
     try {
-      const value = await api.managedPostgresSources(true)
+      const value = await api.managedPostgresSources(force)
       const nextId = preferredId || (value.sources.some((item) => item.id === selectedSourceId) ? selectedSourceId : value.sources[0]?.id) || ''
       setSources(value.sources || []); setSourceLimit(value.limit || 3); setSelectedSourceId(nextId)
       const selected = value.sources.find((item) => item.id === nextId)
@@ -49,6 +51,7 @@ export function ManagedPostgresPanel({ managementEnabled = true }: { managementE
       setMetrics(selected.mapping_confirmed ? (selected.metrics || []).map((item) => item.id) : [])
       setDimensions(selected.mapping_confirmed ? (selected.dimensions || []).map((item) => item.id) : [])
     } catch (caught) { setError(caught instanceof Error ? caught.message : '无法读取个人数据源。') }
+    finally { setLoadingSources(false) }
   }
   useEffect(() => { void refresh() }, [])
 
@@ -59,7 +62,7 @@ export function ManagedPostgresPanel({ managementEnabled = true }: { managementE
       const saved = await api.saveManagedPostgres(form)
       setForm((current) => ({ ...current, password: '' }))
       setMessage('连接测试通过，凭据已加密保存在服务端。下一步选择语义视图并确认指标口径。')
-      await refresh(saved.id)
+      await refresh(saved.id, true)
     } catch (caught) { setError(caught instanceof Error ? caught.message : '连接失败，请检查地址、网络和只读权限。') }
     finally { setBusy(false) }
   }
@@ -68,7 +71,7 @@ export function ManagedPostgresPanel({ managementEnabled = true }: { managementE
     setBusy(true); setError(''); setMessage('')
     try {
       const result = await api.saveManagedSemantics(selectedSourceId, { relation, grain, business_view_semantics_confirmed: businessSemanticsConfirmed, order_id_column: orderId, metric_columns: metricColumns, dimension_columns: dimensionColumns, confirm_metric_ids: metrics, confirm_dimension_ids: dimensions })
-      setMessage(result.message); await refresh()
+      setMessage(result.message); await refresh(undefined, true)
     } catch (caught) { setError(caught instanceof Error ? caught.message : '语义映射保存失败。') }
     finally { setBusy(false) }
   }
@@ -77,25 +80,25 @@ export function ManagedPostgresPanel({ managementEnabled = true }: { managementE
     setBusy(true); setError(''); setMessage('')
     try {
       const result = await api.enableManagedPostgres(selectedSourceId, { readonly_permissions_verified: true, query_results_verified: true, source_isolation_verified: true })
-      setMessage(result.message); await refresh()
+      setMessage(result.message); await refresh(undefined, true)
     } catch (caught) { setError(caught instanceof Error ? caught.message : '开放问数失败，请检查数据源。') }
     finally { setBusy(false) }
   }
   const removeSource = async () => {
     if (!selectedSourceId || !window.confirm(`确定删除“${source.name}”的连接凭据和字段映射吗？历史分析快照会保留。`)) return
     setBusy(true); setError(''); setMessage('')
-    try { await api.deleteManagedPostgres(selectedSourceId); setMessage('数据源已删除，历史分析快照仍保留。'); await refresh('') }
+    try { await api.deleteManagedPostgres(selectedSourceId); setMessage('数据源已删除，历史分析快照仍保留。'); await refresh('', true) }
     catch (caught) { setError(caught instanceof Error ? caught.message : '删除数据源失败。') }
     finally { setBusy(false) }
   }
 
   return <section className="card-surface managed-source-panel" aria-labelledby="managed-source-title">
-    <div className="business-demo-source-heading managed-source-heading"><span className="managed-source-icon"><ShieldCheck size={20} /></span><div className="managed-source-title"><span className="eyebrow">POSTGRESQL 数据源</span><h2 id="managed-source-title">我的 PostgreSQL 数据源</h2><p>每个账户最多添加 {sourceLimit} 个；每个连接仅对所属账户开放。</p></div><span className={`business-source-status is-${source.status}`}>{source.status === 'ready' ? '可问数' : source.status === 'validation_required' ? '待验收' : source.status === 'mapping_required' ? '待确认口径' : sources.length ? '连接异常' : '未配置'}</span><button className="button button-soft" type="button" onClick={() => void refresh()}><RefreshCw size={14} />刷新</button></div>
+    <div className="business-demo-source-heading managed-source-heading"><span className="managed-source-icon"><ShieldCheck size={20} /></span><div className="managed-source-title"><span className="eyebrow">POSTGRESQL 数据源</span><h2 id="managed-source-title">我的 PostgreSQL 数据源</h2><p>每个账户最多添加 {sourceLimit} 个；每个连接仅对所属账户开放。</p></div>{loadingSources ? <span className="business-source-status is-loading"><LoaderCircle className="spin-icon" size={13} />读取中</span> : <span className={`business-source-status is-${source.status}`}>{source.status === 'ready' ? '可问数' : source.status === 'validation_required' ? '待验收' : source.status === 'mapping_required' ? '待确认口径' : sources.length ? '连接异常' : '未配置'}</span>}<button className="button button-soft" type="button" onClick={() => void refresh(undefined, true)} disabled={loadingSources}><RefreshCw size={14} />刷新</button></div>
     {sources.length > 0 && <div className="managed-source-toolbar"><label><span>当前数据源</span><select className="managed-source-selector" value={selectedSourceId} onChange={(event) => { setSelectedSourceId(event.target.value); setError(''); setMessage(''); setReadonlyVerified(false); setResultsVerified(false); setIsolationVerified(false); void refresh(event.target.value) }}>{sources.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.status === 'ready' ? '可问数' : item.status === 'validation_required' ? '待验收' : '待配置'}</option>)}</select></label><button className="button button-soft" type="button" disabled={busy} onClick={() => void removeSource()}><Trash2 size={14} />删除此连接</button></div>}
-    {source.message && <div className="business-demo-source-message">{source.message}</div>}
+    {loadingSources ? <div className="business-demo-source-message">正在读取已保存的数据源状态与授权视图…</div> : source.message && <div className="business-demo-source-message">{source.message}</div>}
     {source.mapping_confirmed && <div className="managed-confirmed-catalog"><strong>当前已确认的语义目录</strong><div><span>粒度：{source.grain === 'item' ? '商品明细级' : '订单级'}</span><span>订单标识：{source.order_id_column || '—'}</span></div><ul>{source.metrics.map((item) => <li key={item.id}><strong>{item.id}</strong>{item.column ? ` · ${item.column}` : ''} · {item.definition}</li>)}{source.dimensions.map((item) => <li key={item.id}><strong>{item.id}</strong>{item.column ? ` · ${item.column}` : ''} · 已确认维度</li>)}</ul></div>}
     {source.tables.length > 0 && <div className="managed-schema-list"><strong>Schema 元数据{source.schema ? ` · ${source.schema}` : ''}</strong>{source.tables.map((table) => <details key={table.name}><summary>{table.name} · {table.kind === 'view' ? '视图' : '数据表'} · {table.columns.length} 个字段</summary><div>{table.columns.map((column) => <span key={column.name}><code>{column.name}</code> · {column.data_type}{column.nullable ? ' · 可空' : ' · 非空'}</span>)}</div></details>)}</div>}
-    {managementEnabled && sources.length < sourceLimit && <form className="managed-connection-form" onSubmit={(event) => void connect(event)}>
+    {managementEnabled && !loadingSources && sources.length < sourceLimit && <form className="managed-connection-form" onSubmit={(event) => void connect(event)}>
       <h3>添加 PostgreSQL 连接</h3><p className="managed-source-note">使用你有权访问的数据库只读账号。密码只通过本次请求发往服务端并加密保存，不会回传。生产环境只允许公网可达且启用 TLS 的数据库；演示身份不能添加连接。</p>
       <label>数据源名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
       <label>主机<input value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} placeholder="PostgreSQL 主机名" required /></label>

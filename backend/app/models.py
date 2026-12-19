@@ -209,6 +209,22 @@ class UserMetricAlias(Base):
     owner: Mapped[User] = relationship(back_populates="metric_aliases")
 
 
+class UserSemanticOverride(Base):
+    """Account/session scoped editable business wording for a data source."""
+
+    __tablename__ = "user_semantic_overrides"
+    __table_args__ = (UniqueConstraint("scope_key", "source_id", name="uq_semantic_override_scope_source"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    scope_key: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    owner_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    session_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=True, index=True)
+    source_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    config: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
 class UserPreference(Base):
     __tablename__ = "user_preferences"
 

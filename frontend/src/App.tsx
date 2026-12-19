@@ -254,7 +254,7 @@ function AppShell() {
         {grouped.map(({ label, group }) => <div className="nav-group" key={group}>
           {!collapsed && <span className="nav-group-label">{label}</span>}
           {navItems.filter((item) => item.group === group).map((item) => <NavLink key={item.path} to={item.path} end={item.path === '/'} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} onClick={() => setMobileOpen(false)} title={collapsed ? item.label : undefined}>
-            <item.icon size={18} strokeWidth={1.8} /><span>{item.label}</span>{item.path === '/ask' && !collapsed && <span className="nav-key">⌘ K</span>}
+            <item.icon size={18} strokeWidth={1.8} /><span>{item.label}</span>
           </NavLink>)}
         </div>)}
       </nav>
@@ -362,7 +362,7 @@ function WorkspacePage() {
   }
   useEffect(() => {
     if (user.mode !== 'user') { setManagedSources([]); return }
-    void api.managedPostgresSources(true).then((value) => setManagedSources(value.sources.filter((item) => item.status === 'ready'))).catch(() => setManagedSources([]))
+    void api.managedPostgresSources().then((value) => setManagedSources(value.sources.filter((item) => item.status === 'ready'))).catch(() => setManagedSources([]))
   }, [user.mode])
   useEffect(() => {
     const payload = { range, ...(range === 'custom' ? { start, end } : {}), data_source_id: sourceId }

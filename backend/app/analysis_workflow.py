@@ -67,13 +67,16 @@ def _node(name: str, callback: str):
                 progress_callback({"node": name, "status": trace_status, "duration_ms": duration_ms, "error_code": trace_error})
             return {**output, "trace": _trace({**state, **output}, name, started, trace_status, trace_error)}
         except Exception as error:
-            code = getattr(error, "code", "workflow_error")
+            code = getattr(error, "code", type(error).__name__)
             logger.exception("LangGraph node %s failed (%s)", name, code)
             trace = _trace(state, name, started, "failed", code)
             if getattr(error, "attempts", None): trace[-1]["attempts"] = error.attempts
             if progress_callback:
                 progress_callback({"node": name, "status": "failed", "duration_ms": trace[-1]["duration_ms"], "error_code": code})
-            return {"error": {"code": code, "message": getattr(error, "message", "问数流程未完成。")}, "status": "error", "trace": trace}
+            message = getattr(error, "message", None)
+            if not message:
+                message = f"问数在“{name}”阶段未完成（{code}）。请查看后端日志中的该阶段异常详情。"
+            return {"error": {"code": code, "message": message}, "status": "error", "trace": trace}
     return run
 
 

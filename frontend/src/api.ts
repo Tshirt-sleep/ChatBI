@@ -72,6 +72,17 @@ export type ManagedPostgresSource = {
   message: string
 }
 export type ManagedPostgresSources = { sources: ManagedPostgresSource[]; limit: number; message?: string }
+export type SemanticEntry = { label: string; english_name: string; definition: string; english_definition: string; aliases: string[]; ambiguity_terms: string[] }
+export type CustomMetric = {
+  id: string; label: string; english_name: string; definition: string; english_definition: string
+  source_view: string; grain: 'order' | 'item'; operation: 'sum' | 'avg' | 'count' | 'count_distinct' | 'min' | 'max' | 'ratio'
+  field: string; numerator_field: string; numerator_operation: string; denominator_field: string; denominator_operation: string
+  aggregation_rule: 'additive' | 'semi_additive' | 'non_additive'; unit: string; scope: string
+  filters: Array<{ field: string; operator: 'eq' | 'in'; value: string | number | boolean | Array<string | number | boolean> }>
+  aliases: string[]; ambiguity_terms: string[]
+}
+export type MetricView = { grain: 'order' | 'item'; columns: Record<string, string> }
+export type SemanticModel = { source_id: string; version: number; config: { metrics: Record<string, SemanticEntry>; dimensions: Record<string, SemanticEntry>; custom_metrics: CustomMetric[] }; available_views?: Record<string, MetricView>; available_views_error?: string }
 
 export class ApiError extends Error {
   status: number
@@ -327,11 +338,14 @@ export const api = {
   logout: async () => { const value = await request<{ ok: boolean }>('/auth/logout', { method: 'POST', body: '{}' }); invalidateApiCache(); return value },
   account: () => request<AccountInfo>('/account'),
   demoBusinessSource: (force = false) => cachedRequest('data-source:ecommerce-demo', () => request<DemoBusinessSource>('/data-sources/ecommerce-demo'), force),
-  managedPostgresSources: (force = false) => cachedRequest('data-source:managed-postgresql', () => request<ManagedPostgresSources>('/data-sources/managed-postgresql'), force),
+  semanticModel: (sourceId: string, force = false) => cachedRequest(`semantic-model:${sourceId}`, () => request<SemanticModel>(`/data-sources/semantic-model/${encodeURIComponent(sourceId)}`), force),
+  saveSemanticModel: async (sourceId: string, config: SemanticModel['config']) => { const value = await request<SemanticModel>(`/data-sources/semantic-model/${encodeURIComponent(sourceId)}`, { method: 'PUT', body: JSON.stringify(config) }); invalidateApiCache(`semantic-model:${sourceId}`); return value },
+  validateCustomMetric: async (sourceId: string, metric: Partial<CustomMetric>) => request<{ metric: CustomMetric; formula_preview: string; valid: boolean }>(`/data-sources/semantic-model/${encodeURIComponent(sourceId)}/validate-custom-metric`, { method: 'POST', body: JSON.stringify(metric) }),
+  managedPostgresSources: (force = false) => cachedRequest('data-source:managed-postgresql', () => request<ManagedPostgresSources>(`/data-sources/managed-postgresql${force ? '?refresh_status=true' : ''}`), force),
   managedPostgresSource: (sourceId: string) => request<ManagedPostgresSource>(`/data-sources/managed-postgresql/${encodeURIComponent(sourceId)}`),
   testManagedPostgres: (payload: { name: string; host: string; port: number; database: string; username: string; password: string; schema: string }) => request<{ status: string; schema: string; objects: ManagedPostgresSource['tables']; database_name: string }>('/data-sources/managed-postgresql/test', { method: 'POST', body: JSON.stringify(payload) }),
   saveManagedPostgres: async (payload: { name: string; host: string; port: number; database: string; username: string; password: string; schema: string }) => { const value = await request<{ ok: boolean; id: string; name: string; schema: string; mapping_confirmed: boolean; message: string }>('/data-sources/managed-postgresql', { method: 'POST', body: JSON.stringify(payload) }); invalidateApiCache('data-source:managed-postgresql'); return value },
-  saveManagedSemantics: async (sourceId: string, payload: { relation: string; grain: 'order' | 'item'; business_view_semantics_confirmed: boolean; order_id_column: string; metric_columns: Record<string, string>; dimension_columns: Record<string, string>; confirm_metric_ids: string[]; confirm_dimension_ids: string[] }) => { const value = await request<{ ok: boolean; mapping_confirmed: boolean; relation: string; metrics: string[]; dimensions: string[]; message: string }>(`/data-sources/managed-postgresql/${encodeURIComponent(sourceId)}/semantics`, { method: 'PUT', body: JSON.stringify(payload) }); invalidateApiCache('data-source:managed-postgresql'); return value },
+  saveManagedSemantics: async (sourceId: string, payload: { relation: string; grain: 'order' | 'item'; business_view_semantics_confirmed: boolean; order_id_column: string; metric_columns: Record<string, string>; dimension_columns: Record<string, string>; confirm_metric_ids: string[]; confirm_dimension_ids: string[] }) => { const value = await request<{ ok: boolean; mapping_confirmed: boolean; relation: string; metrics: string[]; dimensions: string[]; message: string }>(`/data-sources/managed-postgresql/${encodeURIComponent(sourceId)}/semantics`, { method: 'PUT', body: JSON.stringify(payload) }); invalidateApiCache('data-source:managed-postgresql', `semantic-model:${sourceId}`); return value },
   enableManagedPostgres: (sourceId: string, attestations: { readonly_permissions_verified: true; query_results_verified: true; source_isolation_verified: true }) => request<{ ok: boolean; query_enabled: boolean; message: string }>(`/data-sources/managed-postgresql/${encodeURIComponent(sourceId)}/enable`, { method: 'POST', body: JSON.stringify(attestations) }),
   deleteManagedPostgres: async (sourceId: string) => { const value = await request<{ ok: boolean }>(`/data-sources/managed-postgresql/${encodeURIComponent(sourceId)}`, { method: 'DELETE', body: '{}' }); invalidateApiCache('data-source:managed-postgresql'); return value },
   ask: async (question: string, conversation_id?: string, clarification_turn_id?: string, data_source_id?: string, onProgress?: (event: AskProgressEvent) => void) => { const value = await requestAskStream({ question, conversation_id, clarification_turn_id, data_source_id }, onProgress); invalidateApiCache('conversations:', 'favorites:'); return value },

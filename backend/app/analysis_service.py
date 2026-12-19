@@ -15,17 +15,22 @@ from app.config import settings
 from app.business_semantics import (
     CATALOG_VERSION,
     DIMENSION_LABELS,
+    DIMENSION_SEMANTICS,
     METRIC_LABELS,
+    METRIC_SEMANTICS,
     SQL_DEMO_PROFILE,
+    resolve_business_clarification,
     retrieve_business_context,
 )
 from app.models import Conversation, ManagedPostgresSource, QueryTurn, UserSession, utc_now
 from app.prompts import load_prompt
 from app.demo_business import get_demo_business_source
-from app.user_semantics import user_metric_aliases
+from app.user_semantics import get_semantic_override, semantic_aliases, semantic_ambiguities, semantic_labels
+from app.custom_metrics import custom_metric_profile
 from app.sql_query_service import (SQLQueryError, prepare_plan_query,
     execute_readonly, validate_sql, execute_reference_query,
-    count_matching_rows, rows_equal, _assemble_query_result, run_plan as run_database_plan)
+    count_matching_rows, rows_equal, _assemble_query_result, _profile as default_sql_profile,
+    run_plan as run_database_plan)
 
 
 class AnalysisFailure(Exception):
@@ -33,6 +38,30 @@ class AnalysisFailure(Exception):
         self.code = code
         self.message = message
         super().__init__(message)
+
+
+def _apply_semantic_display_labels(result: dict[str, Any], config: dict) -> None:
+    """Apply editable presentation labels only; IDs, formulas and SQL stay fixed."""
+    labels = semantic_labels(config or {"metrics": {}, "dimensions": {}})
+    for key, value in (result.get("metrics") or {}).items():
+        if key in labels and labels[key].get("label"):
+            value["label"] = labels[key]["label"]
+    for item in result.get("filters") or []:
+        key = item.get("dimension_id")
+        if key in labels and labels[key].get("label"):
+            item["label"] = labels[key]["label"]
+    chart = result.get("chart") or {}
+    dimension_id = chart.get("x_key")
+    if dimension_id in labels and labels[dimension_id].get("label"):
+        chart["x_label"] = labels[dimension_id]["label"]
+    for series in chart.get("series") or []:
+        key = series.get("metric_id")
+        if key in labels and labels[key].get("label"):
+            series["label"] = labels[key]["label"]
+    if not chart.get("x_key") and len(chart.get("series") or []) == 1:
+        metric_id = chart["series"][0].get("metric_id")
+        if metric_id in labels and chart.get("data"):
+            chart["data"][0]["label"] = labels[metric_id]["label"]
 
 
 class TimeRange(BaseModel):
@@ -97,6 +126,39 @@ class Explanation(BaseModel):
 DIMENSION_METRIC_KEYS = set(DIMENSION_LABELS) - {"date", "order_status"}
 CANCEL_MARKERS = ("取消", "作废", "关闭", "cancel", "void")
 NUMERIC_RE = re.compile(r"(?<![\w])[-+]?\d[\d,]*(?:\.\d+)?%?")
+QUERY_INTENT_RE = re.compile(r"(?:多少|几(?:个|笔|单|件|元|块)?|查询|查一下|查查|查看|看看|统计|分析|趋势|变化|对比|比较|排名|排行|分布|最高|最低|增长|下降|是多少|有多少|能否|请问)", re.I)
+EXPLICIT_TIME_SCOPE_RE = re.compile(
+    r"(?:最近|近|过去|前)\s*\d+\s*(?:天|日|周|星期|个月|月|季度|年)"
+    r"|(?:最近|近|过去)(?:一|一个|两|二|三|四|五|六|七|八|九|十)?(?:天|日|周|星期|个月|月|季度|年)"
+    r"|(?:本周|上周|这周|本月|上月|这个月|上个月|本季度|上季度|今年|去年|本年|昨天|今日|今天)"
+    r"|(?:全部时间|全部历史|所有时间|不限时间|历史以来|全部数据|全量数据)"
+    r"|\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b"
+)
+
+
+def _has_explicit_time_scope(question: str) -> bool:
+    return bool(EXPLICIT_TIME_SCOPE_RE.search(question))
+
+
+def _requested_day_count(question: str) -> int | None:
+    match = re.search(r"(?:最近|近|过去|前)\s*(\d+)\s*天", question)
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def _previous_explicit_time_range(previous_turns: list[QueryTurn]) -> TimeRange | None:
+    """Only inherit a period the user explicitly requested in this conversation."""
+    for turn in reversed(previous_turns):
+        if turn.status != "query" or not _has_explicit_time_scope(turn.question):
+            continue
+        raw_range = (turn.plan or {}).get("time_range")
+        if raw_range:
+            try:
+                return TimeRange.model_validate(raw_range)
+            except ValidationError:
+                continue
+    return None
 
 
 def _call_model(system_prompt: str, user_content: dict[str, Any], *, json_mode: bool = True) -> str:
@@ -169,6 +231,8 @@ def _make_plan(
     previous_turns: list[QueryTurn],
     *,
     account_aliases: dict[str, list[str]] | None = None,
+    account_ambiguities: list[dict] | None = None,
+    semantic_overrides: dict | None = None,
     question_vocabulary: dict[str, Any] | None = None,
     sql_mode: bool = False,
     sql_source_profile: dict[str, Any] | None = None,
@@ -183,16 +247,37 @@ def _make_plan(
     unavailable_metrics = (sql_source_profile or SQL_DEMO_PROFILE).get("unavailable_metrics", {})
     profile_name = (sql_source_profile or SQL_DEMO_PROFILE).get("name", SQL_DEMO_PROFILE["name"])
     profile_id = (sql_source_profile or SQL_DEMO_PROFILE).get("source_type", (sql_source_profile or SQL_DEMO_PROFILE).get("id", "business_demo_postgresql"))
+    semantic_labels_by_id = semantic_labels(semantic_overrides or {"metrics": {}, "dimensions": {}})
     context = {
         "dataset": {"name": profile_name, "source_type": profile_id, "simulated": bool((sql_source_profile or SQL_DEMO_PROFILE).get("simulated", True))},
-        "metrics": [{"id": key, "label": METRIC_LABELS.get(key, key), "available": True, "formula": metric_profile[key]["formula"]} for key in supported_metrics],
-        "dimensions": [{"id": key, "label": DIMENSION_LABELS.get(key, key), "field": dimension_profile[key]["column"], "type": "date" if key == "date" else "text"} for key in supported_dimensions],
+        "metrics": [{"id": key, "label": semantic_labels_by_id.get(key, {}).get("label") or metric_profile[key].get("label") or METRIC_LABELS.get(key, key), "english_name": semantic_labels_by_id.get(key, {}).get("english_name", ""), "aliases": [*semantic_labels_by_id.get(key, {}).get("aliases", []), *([semantic_labels_by_id[key].get("label")] if semantic_labels_by_id.get(key, {}).get("label") else [])], "definition": semantic_labels_by_id.get(key, {}).get("definition", "") or metric_profile[key].get("definition", ""), "english_definition": semantic_labels_by_id.get(key, {}).get("english_definition", ""), "available": True, "formula": metric_profile[key]["formula"], "unit": metric_profile[key].get("unit", ""), "scope": semantic_labels_by_id.get(key, {}).get("scope") or metric_profile[key].get("scope", ""), "grain": semantic_labels_by_id.get(key, {}).get("grain") or metric_profile[key].get("grain"), "aggregation_rule": semantic_labels_by_id.get(key, {}).get("aggregation_rule") or metric_profile[key].get("aggregation_rule"), "fixed_filters": metric_profile[key].get("parameters", {})} for key in supported_metrics],
+        "dimensions": [{"id": key, "label": semantic_labels_by_id.get(key, {}).get("label", DIMENSION_LABELS.get(key, key)), "english_name": semantic_labels_by_id.get(key, {}).get("english_name", ""), "definition": semantic_labels_by_id.get(key, {}).get("definition", ""), "english_definition": semantic_labels_by_id.get(key, {}).get("english_definition", ""), "field": dimension_profile[key]["column"], "type": "date" if key == "date" else "text"} for key in supported_dimensions],
         "filterable_ids": [key for key, item in dimension_profile.items() if "filter" in item["operations"]],
         "unavailable_metrics": unavailable_metrics,
         "confirmed_mapping_only": bool(sql_source_profile and not sql_source_profile.get("simulated")),
         "order_status_rules": {"valid": SQL_DEMO_PROFILE.get("valid_order_statuses", []), "excluded": SQL_DEMO_PROFILE.get("excluded_order_statuses", []), "refund_policy": SQL_DEMO_PROFILE.get("refund_order_policy", "")},
     }
-    vocabulary = question_vocabulary or retrieve_business_context(question, account_aliases=account_aliases)
+    vocabulary = question_vocabulary or retrieve_business_context(question, account_aliases=account_aliases, account_ambiguities=account_ambiguities)
+    for semantic_id, item in semantic_labels_by_id.items():
+        if semantic_id in vocabulary.get("matched_definitions", {}):
+            vocabulary["matched_definitions"][semantic_id] = {
+                **vocabulary["matched_definitions"][semantic_id],
+                "definition": item.get("definition") or vocabulary["matched_definitions"][semantic_id].get("definition"),
+                "display_label": item.get("label"),
+                "english_name": item.get("english_name", ""),
+                "english_definition": item.get("english_definition", ""),
+            }
+    for custom_metric in (semantic_overrides or {}).get("custom_metrics", []):
+        semantic_id = custom_metric.get("id")
+        if semantic_id in vocabulary.get("matched_definitions", {}):
+            vocabulary["matched_definitions"][semantic_id].update({
+                "display_label": custom_metric.get("label"),
+                "formula": metric_profile.get(semantic_id, {}).get("formula", ""),
+                "unit": custom_metric.get("unit", ""),
+                "scope": custom_metric.get("scope", ""),
+                "grain": custom_metric.get("grain"),
+                "aggregation_rule": custom_metric.get("aggregation_rule"),
+            })
     context["question_vocabulary"] = vocabulary
 
     # Deterministic guardrails run before the model. Business shorthand must not
@@ -203,7 +288,8 @@ def _make_plan(
         return QueryPlan(status="clarify", clarifying_question=vocabulary["ambiguities"][0]["clarifying_question"])
     if vocabulary.get("alias_collisions"):
         collision = vocabulary["alias_collisions"][0]
-        labels = [METRIC_LABELS.get(key) or DIMENSION_LABELS.get(key) or key for key in collision["concept_ids"]]
+        overrides_by_id = semantic_labels(semantic_overrides or {"metrics": {}, "dimensions": {}})
+        labels = [overrides_by_id.get(key, {}).get("label") or METRIC_LABELS.get(key) or DIMENSION_LABELS.get(key) or key for key in collision["concept_ids"]]
         return QueryPlan(
             status="clarify",
             clarifying_question=f"你设置的别名“{collision['term']}”对应多个口径（{'、'.join(labels)}），请明确想查询哪一个。",
@@ -215,6 +301,16 @@ def _make_plan(
                 status="unsupported",
                 reason=f"{unavailable[metric_id]}可以改问净销售额、有效订单数或其他已支持指标。",
             )
+    semantic_answer = _semantic_definition_answer(question, vocabulary, semantic_overrides, sql_source_profile or SQL_DEMO_PROFILE)
+    if semantic_answer:
+        # Keep the existing response contract; the response_kind in the turn
+        # context lets the UI label this as a definition instead of a refusal.
+        return QueryPlan(status="unsupported", reason=semantic_answer)
+    if not QUERY_INTENT_RE.search(question):
+        return QueryPlan(
+            status="clarify",
+            clarifying_question="你想了解这个说法的含义，还是要查询它对应指标的数值？如需问数，请说明要查的时间范围。",
+        )
     # Reuse an earlier validated plan for an identical question in this dataset-bound
     # conversation. The semantic checks below still run on every turn.
     normalized_question = re.sub(r"\s+", "", question).casefold()
@@ -252,6 +348,33 @@ def _make_plan(
                 raise AnalysisFailure("invalid_query_plan", "查询规划器连续两次未返回有效计划；没有执行查询。提问已保存，请稍后重试或简化问题。") from retry_error
     if plan.status != "query":
         return plan
+    # Never let the planner invent a default reporting period. A prior explicit
+    # period may carry into a follow-up in the same conversation; otherwise ask.
+    if not _has_explicit_time_scope(question):
+        inherited_range = _previous_explicit_time_range(previous_turns)
+        if inherited_range is not None:
+            plan.time_range = inherited_range
+        else:
+            return QueryPlan(
+                status="clarify",
+                clarifying_question="你想查询哪个时间范围？请说明最近多少天、全部历史，或给出起止日期。确认后我再执行查询。",
+            )
+    elif plan.time_range is None:
+        return QueryPlan(
+            status="clarify",
+            clarifying_question="我识别到你提到了时间范围，但没能确认具体区间。请说明最近多少天、全部历史，或给出起止日期。",
+        )
+    requested_days = _requested_day_count(question)
+    if requested_days is not None and (plan.time_range.kind != "last_n_days" or plan.time_range.days != requested_days):
+        return QueryPlan(
+            status="clarify",
+            clarifying_question=f"你指定的是最近{requested_days}天，但计划中的时间范围与之不一致。请确认是否按最近{requested_days}天查询。",
+        )
+    if re.search(r"(?:全部时间|全部历史|所有时间|不限时间|历史以来|全部数据|全量数据)", question) and plan.time_range.kind != "all":
+        return QueryPlan(
+            status="clarify",
+            clarifying_question="你指定了全部历史数据，但计划时间范围与之不一致。请确认是否按全部历史查询。",
+        )
     return _validate_plan_for_dataset(plan, dataset, mappings, dimensions, sql_mode=sql_mode, sql_source_profile=sql_source_profile)
 
 
@@ -269,6 +392,11 @@ def _validate_plan_for_dataset(
         return plan
     if not sql_mode:
         raise AnalysisFailure("unsupported_data_mode", "当前问数只支持 PostgreSQL 数据源。")
+    if plan.time_range is None:
+        return QueryPlan(
+            status="clarify",
+            clarifying_question="请先说明要查询的时间范围：最近多少天、全部历史，或自定义起止日期。",
+        )
     if plan.group_by == ["date"]:
         if plan.time_range and plan.time_range.kind == "last_n_days":
             plan.limit = min(plan.time_range.days or 30, 366)
@@ -323,11 +451,113 @@ def _safe_float(value: Any) -> float | None:
     return round(float(value), 4)
 
 
-def _explain(question: str, result: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+def _resolved_semantic_context(
+    plan: QueryPlan | None,
+    context_snapshot: dict[str, Any],
+    semantic_overrides: dict[str, Any] | None,
+    source_profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the authoritative semantic context shared with result interpretation."""
+    if plan is None:
+        return {}
+    labels = semantic_labels(semantic_overrides or {})
+    metric_ids = list(plan.metric_ids)
+    dimension_ids = list(plan.group_by)
+    resolved_ids = set(metric_ids) | set(dimension_ids) | {item.dimension_id for item in plan.filters}
+    matched_terms = [
+        item for item in context_snapshot.get("matched_business_terms", [])
+        if item.get("concept_id") in resolved_ids
+    ]
+    metric_profiles = (source_profile or {}).get("metrics", {})
+    resolved_metrics = []
+    for key in metric_ids:
+        configured = labels.get(key, {})
+        compiled = metric_profiles.get(key, {})
+        resolved_metrics.append({
+            "id": key,
+            "label": configured.get("label") or compiled.get("label") or METRIC_LABELS.get(key, key),
+            "english_name": configured.get("english_name", ""),
+            "definition": configured.get("definition", ""),
+            "english_definition": configured.get("english_definition", ""),
+            "formula": compiled.get("formula", ""),
+            "unit": compiled.get("unit", ""),
+            "scope": configured.get("scope") or compiled.get("scope", ""),
+            "grain": configured.get("grain") or compiled.get("grain"),
+            "aggregation_rule": configured.get("aggregation_rule") or compiled.get("aggregation_rule"),
+            "source_view": configured.get("source_view") or compiled.get("source_view", ""),
+            "fixed_filters": configured.get("filters") or compiled.get("parameters", {}),
+        })
+    return {
+        "metric_ids": metric_ids,
+        "metrics": resolved_metrics,
+        "dimension_ids": dimension_ids,
+        "matched_terms": matched_terms,
+    }
+
+
+DEFINITION_INTENT_RE = re.compile(r"(?:什么是|是什么|什么意思|什么含义|含义|定义|口径|计算方式|怎么计算|如何计算|怎么算|代表什么|解释一下|介绍一下)")
+
+
+def _semantic_definition_answer(
+    question: str,
+    vocabulary: dict[str, Any],
+    semantic_overrides: dict[str, Any] | None,
+    source_profile: dict[str, Any],
+) -> str | None:
+    """Answer recognized metric/dimension meaning questions without running SQL."""
+    if not DEFINITION_INTENT_RE.search(question):
+        return None
+    labels = semantic_labels(semantic_overrides or {})
+    profile_metrics = source_profile.get("metrics", {})
+    profile_dimensions = source_profile.get("dimensions", {})
+    matched_ids = vocabulary.get("matched_concept_ids", [])
+    supported_ids = [key for key in matched_ids if key in profile_metrics or key in profile_dimensions]
+    if not supported_ids:
+        return None
+
+    matched_terms = vocabulary.get("matched_terms", [])
+    explanations: list[str] = []
+    for semantic_id in supported_ids:
+        is_metric = semantic_id in profile_metrics
+        label = labels.get(semantic_id, {}).get("label") or (METRIC_LABELS if is_metric else DIMENSION_LABELS).get(semantic_id, semantic_id)
+        custom = labels.get(semantic_id, {})
+        catalog = (METRIC_SEMANTICS if is_metric else DIMENSION_SEMANTICS).get(semantic_id, profile_metrics.get(semantic_id, {}))
+        definition = custom.get("definition") or catalog.get("definition")
+        terms = [item for item in matched_terms if item.get("concept_id") == semantic_id]
+        account_terms = [item.get("term", "") for item in terms if item.get("source") == "account_alias"]
+        built_in_terms = [item.get("term", "") for item in terms if item.get("source") != "account_alias"]
+        if account_terms:
+            lead = f"按当前账户配置，“{'、'.join(dict.fromkeys(account_terms))}”是“{label}”的自定义别名。"
+        elif built_in_terms:
+            lead = f"“{'、'.join(dict.fromkeys(built_in_terms))}”对应“{label}”。"
+        else:
+            lead = f"“{label}”"
+        formula = catalog.get("formula") if catalog.get("custom") else None
+        unit = custom.get("unit") or catalog.get("unit")
+        scope = custom.get("scope") or catalog.get("scope")
+        extra = [f"计算方式：{formula}" for formula in [formula] if formula]
+        extra.extend([f"单位：{unit}" for unit in [unit] if unit])
+        extra.extend([f"适用范围：{scope}" for scope in [scope] if scope])
+        suffix = " ".join([*([f"业务口径：{definition}"] if definition else []), *extra])
+        explanations.append(f"{lead}{f' {suffix}' if suffix else ''}")
+
+    answer = " ".join(explanations) + " 这是语义口径说明，本轮没有执行数据查询。需要查看数值时，请明确询问指标和范围，例如“最近30天的 GP 是多少”。"
+    return answer if len(answer) <= 800 else answer[:799].rstrip() + "…"
+
+
+def _explain(
+    question: str,
+    result: dict[str, Any],
+    semantic_context: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str | None]:
     # Detail records are never placed in model context.
     factual = {key: value for key, value in result.items() if key not in {"details", "query_trace"}}
     try:
-        raw = _call_model(load_prompt("result_interpreter_system.txt"), {"question": question, "verified_result": factual})
+        raw = _call_model(load_prompt("result_interpreter_system.txt"), {
+            "question": question,
+            "resolved_semantics": semantic_context or {},
+            "verified_result": factual,
+        })
         explanation = Explanation.model_validate(_json_object(raw, "结果解释器")).model_dump()
         text = json.dumps(explanation, ensure_ascii=False)
         if NUMERIC_RE.search(text):
@@ -349,6 +579,13 @@ def _explain(question: str, result: dict[str, Any]) -> tuple[dict[str, Any], str
 
 def _principal_scope(session: UserSession) -> dict[str, Any]:
     return {"mode": session.mode, "owner_user_id": session.user_id, "session_id": session.id if session.mode == "demo" else None}
+
+
+def _active_sql_profile(sql_source_profile: dict[str, Any] | None) -> dict[str, Any]:
+    """Return a mutable runtime profile without dropping the demo DB connection."""
+    profile = dict(sql_source_profile or default_sql_profile())
+    profile["metrics"] = dict(profile.get("metrics", {}))
+    return profile
 
 
 def _conversation_query(session: UserSession):
@@ -432,6 +669,7 @@ def _ask_with_langgraph(
     dimensions: dict[str, Any],
     sql_source_profile: dict[str, Any] | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    semantic_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from app.analysis_workflow import run_ask_graph
 
@@ -477,7 +715,7 @@ def _ask_with_langgraph(
     def compile_baseline(_state):
         nonlocal prepared
         if plan.time_range is None:
-            plan.time_range = TimeRange(kind="last_n_days", days=30)
+            raise SQLQueryError("time_range_required", "没有确认查询时间范围，未执行查询。请先补充时间范围。")
         prepared = prepare_plan_query(plan, sql_source_profile)
         return {"plan": plan.model_dump(mode="json"), "prepared": prepared, "candidate_attempts": 0, "candidate_valid": False}
 
@@ -538,6 +776,7 @@ def _ask_with_langgraph(
         result = _assemble_query_result(plan, prepared, chosen["summary"], chosen["groups"], state["matching_rows"], accepted,
             sql_attempts=state.get("candidate_attempts", 0), mismatch=bool(state.get("candidate_execution") and not state.get("verified")),
             fallback_reason=state.get("fallback_reason"), sql_generator=True, source_profile=sql_source_profile)
+        _apply_semantic_display_labels(result, semantic_overrides)
         if accepted:
             result["query_trace"]["summary_sql"] = state["candidate_sql"]["summary_sql"]
             result["query_trace"]["group_sql"] = state["candidate_sql"]["group_sql"]
@@ -545,7 +784,7 @@ def _ask_with_langgraph(
 
     def explain_result(_state):
         nonlocal answer, warning
-        answer, warning = _explain(question, result)
+        answer, warning = _explain(question, result, _resolved_semantic_context(plan, context_snapshot, semantic_overrides, sql_source_profile))
         return {"answer": answer}
 
     def persist_turn(state):
@@ -641,10 +880,30 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
     # does not initialize or read the legacy CSV/Parquet dataset.
     dataset = None
     mappings: dict[str, dict[str, Any]] = {}
-    active_profile = sql_source_profile or SQL_DEMO_PROFILE
+    # Use the runtime default profile so the demo database URL and engine ID
+    # remain attached when passing the merged profile through the full workflow.
+    active_profile = _active_sql_profile(sql_source_profile)
     dimensions: dict[str, Any] = {key: key for key in active_profile["dimensions"]}
-    account_aliases = user_metric_aliases(db, session.user_id) if session.mode == "user" and session.user_id else {}
-    question_vocabulary = retrieve_business_context(question, account_aliases=account_aliases)
+    semantic_model = get_semantic_override(db, session, data_source_id)
+    semantic_overrides = semantic_model.get("config", {})
+    configured_custom_metrics = semantic_overrides.get("custom_metrics", [])
+    custom_metrics = []
+    for custom_metric in configured_custom_metrics:
+        if sql_source_profile and custom_metric.get("source_view") != active_profile.get("relation"):
+            continue
+        if not sql_source_profile and custom_metric.get("source_view") not in {"v_valid_order_financials", "v_valid_item_financials"}:
+            continue
+        custom_metrics.append(custom_metric)
+        active_profile["metrics"][custom_metric["id"]] = custom_metric_profile(custom_metric)
+        if sql_source_profile:
+            referenced = [custom_metric.get("field"), custom_metric.get("numerator_field"), custom_metric.get("denominator_field")]
+            referenced.extend(item.get("field") for item in custom_metric.get("filters", []))
+            active_profile["authorized_columns"] = set(active_profile.get("authorized_columns", set())) | {item for item in referenced if item}
+    active_semantics = {**semantic_overrides, "custom_metrics": custom_metrics}
+    account_aliases = semantic_aliases(active_semantics)
+    account_ambiguities = semantic_ambiguities(active_semantics)
+    source_state["semantic_version"] = f"{source_state.get('semantic_version', 'unversioned')}:semantic-{semantic_model.get('version', 1)}"
+    question_vocabulary = retrieve_business_context(question, account_aliases=account_aliases, account_ambiguities=account_ambiguities, custom_metrics=custom_metrics)
 
     if conversation_id:
         source_bound = any((turn.context_snapshot or {}).get("data_source_id") == "ecommerce-sql-demo-v1" or (turn.context_snapshot or {}).get("source_type") == "managed_postgresql" for turn in conversation.turns)
@@ -667,6 +926,7 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
         db.refresh(conversation)
         previous_turns = []
     clarification_source = None
+    clarification_reply = None
     if clarification_turn_id is not None:
         try:
             clarification_source, clarification = _pending_clarification(previous_turns, clarification_turn_id)
@@ -677,7 +937,8 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
                 target.context_snapshot = {**(target.context_snapshot or {}), "workflow": {**((target.context_snapshot or {}).get("workflow") or {}), "clarification": {**current, "status": "expired"}}}
                 db.commit()
             raise
-        question = f"{clarification_source.question}\n用户澄清补充：{question}"
+        clarification_reply = question
+        question = f"{clarification_source.question}\n用户澄清补充：{clarification_reply}"
         if len(question) > 2000:
             raise AnalysisFailure("question_too_long", "原问题和澄清补充合计最多 2,000 个字符，请精简后重试。")
         clarification = {**clarification, "status": "answered", "answered_at": utc_now().isoformat()}
@@ -692,8 +953,40 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
                 old_turn.context_snapshot = {**(old_turn.context_snapshot or {}), "workflow": {**((old_turn.context_snapshot or {}).get("workflow") or {}), "clarification": old_state}}
                 db.commit()
                 break
-    # Re-resolve aliases and ambiguity using the full clarified prompt.
-    question_vocabulary = retrieve_business_context(question, account_aliases=account_aliases)
+    # Re-resolve aliases using the full prompt, while carrying the user's
+    # explicit choice forward so the original ambiguity is not re-raised.
+    resolved_clarifications: dict[str, str] = {}
+    if clarification_source is not None and clarification_reply is not None:
+        prior_context = clarification_source.context_snapshot or {}
+        # A clarification may take several turns (choose an ambiguous metric,
+        # then provide a date range). Keep earlier choices while resolving the
+        # next question so the alias does not become ambiguous again.
+        for item in prior_context.get("resolved_clarifications", []):
+            term, concept_id = item.get("term"), item.get("concept_id")
+            if term and concept_id:
+                resolved_clarifications[str(term)] = str(concept_id)
+        prior_ambiguities = prior_context.get("business_ambiguities")
+        prior_collisions = prior_context.get("business_alias_collisions")
+        if prior_ambiguities is None or prior_collisions is None:
+            prior_vocabulary = retrieve_business_context(
+                clarification_source.question,
+                account_aliases=account_aliases,
+                account_ambiguities=account_ambiguities,
+            )
+            prior_ambiguities = prior_vocabulary.get("ambiguities", [])
+            prior_collisions = prior_vocabulary.get("alias_collisions", [])
+        newly_resolved = resolve_business_clarification(
+            prior_ambiguities, prior_collisions, clarification_reply,
+            account_aliases=account_aliases,
+        )
+        resolved_clarifications.update(newly_resolved)
+    question_vocabulary = retrieve_business_context(
+        question,
+        account_aliases=account_aliases,
+        account_ambiguities=account_ambiguities,
+        resolved_terms=resolved_clarifications,
+        custom_metrics=custom_metrics,
+    )
     context_snapshot = {
         "dataset_id": data_source_id, "data_source_id": data_source_id,
         "dataset_name": source_state.get("name", "电商 SQL 演示库"), "source_type": (sql_source_profile or SQL_DEMO_PROFILE).get("source_type", "business_demo_postgresql"), "simulated": bool((sql_source_profile or SQL_DEMO_PROFILE).get("simulated", True)),
@@ -702,13 +995,18 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
         "allowed_dimensions": list(dimensions),
         "business_catalog_version": CATALOG_VERSION,
         "matched_business_terms": question_vocabulary.get("matched_terms", []),
+        "business_ambiguities": question_vocabulary.get("ambiguities", []),
+        "business_alias_collisions": question_vocabulary.get("alias_collisions", []),
+        "resolved_clarifications": [{"term": term, "concept_id": key} for term, key in resolved_clarifications.items()],
     }
+    if _semantic_definition_answer(question, question_vocabulary, semantic_overrides, active_profile):
+        context_snapshot["response_kind"] = "semantic_explanation"
     if settings.ask_workflow_engine == "langgraph":
         try:
             return _ask_with_langgraph(db, session, conversation, previous_turns, question,
                 lambda on_attempt: _make_plan(question, dataset, mappings, dimensions, previous_turns,
-                    account_aliases=account_aliases, question_vocabulary=question_vocabulary, sql_mode=True, sql_source_profile=active_profile,
-                    on_attempt=on_attempt), context_snapshot, dataset, mappings, dimensions, sql_source_profile, progress_callback)
+                    account_aliases=account_aliases, account_ambiguities=account_ambiguities, semantic_overrides=semantic_overrides, question_vocabulary=question_vocabulary, sql_mode=True, sql_source_profile=active_profile,
+                    on_attempt=on_attempt), context_snapshot, dataset, mappings, dimensions, active_profile, progress_callback, semantic_overrides)
         except SQLQueryError as error:
             failure = AnalysisFailure(error.code, error.message)
             context_snapshot["workflow"] = {"engine": "langgraph", "trace": [{"node": "workflow", "status": "failed", "error_code": error.code}]}
@@ -718,7 +1016,7 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
     try:
         plan = _make_plan(
             question, dataset, mappings, dimensions, previous_turns,
-            account_aliases=account_aliases, question_vocabulary=question_vocabulary, sql_mode=True, sql_source_profile=active_profile,
+            account_aliases=account_aliases, account_ambiguities=account_ambiguities, semantic_overrides=semantic_overrides, question_vocabulary=question_vocabulary, sql_mode=True, sql_source_profile=active_profile,
         )
     except AnalysisFailure as error:
         if progress_callback:
@@ -747,8 +1045,7 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
         current_stage = "compile_baseline_sql"
         try:
             if plan.time_range is None:
-                plan.time_range = TimeRange(kind="last_n_days", days=30) if dimensions.get("date") else TimeRange(kind="all")
-                normalized_plan = plan.model_dump(mode="json")
+                raise SQLQueryError("time_range_required", "没有确认查询时间范围，未执行查询。请先补充时间范围。")
             def generate_sql(sql_context: dict[str, Any]) -> dict[str, Any]:
                 raw_sql = _call_model(load_prompt("sql_generator_system.txt"), sql_context)
                 return _json_object(raw_sql, "SQL 生成器")
@@ -766,10 +1063,11 @@ def ask(db: Session, session: UserSession, question: str, conversation_id=None, 
                 current_stage = stage_nodes.get(name, name)
                 if progress_callback:
                     progress_callback({"node": current_stage, "status": status, "error_code": error_code})
-            result = run_database_plan(plan, generate_sql, source_profile=sql_source_profile, on_stage=report_stage)
+            result = run_database_plan(plan, generate_sql, source_profile=active_profile, on_stage=report_stage)
+            _apply_semantic_display_labels(result, semantic_overrides)
             if progress_callback:
                 progress_callback({"node": "explain_result", "status": "running"})
-            answer, interpretation_warning = _explain(question, result)
+            answer, interpretation_warning = _explain(question, result, _resolved_semantic_context(plan, context_snapshot, semantic_overrides, active_profile))
             if progress_callback:
                 progress_callback({"node": "explain_result", "status": "completed"})
             if interpretation_warning:

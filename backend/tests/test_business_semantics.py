@@ -1,12 +1,13 @@
+import json
 import unittest
 import re
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.business_semantics import (
     DIMENSION_LABELS,
     METRIC_LABELS,
     SQL_DEMO_PROFILE,
+    resolve_business_clarification,
     retrieve_business_context,
 )
 from app.analysis_service import _make_plan
@@ -61,11 +62,135 @@ class BusinessVocabularyAcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(result["alias_collisions"][0]["concept_ids"], ["profit", "sales_amount"])
 
-    def test_planner_clarifies_or_rejects_before_calling_model(self):
-        dataset = SimpleNamespace(name="acceptance", source_type="upload", row_count=10, fields=[], metric_mappings=[])
+    def test_account_ambiguity_lists_metric_choices(self):
+        result = retrieve_business_context(
+            "最近30天的测试金额是多少",
+            account_ambiguities=[{"term": "测试金额", "concept_ids": ["sales_amount", "net_sales_amount"]}],
+        )
+        question = result["ambiguities"][0]["clarifying_question"]
+        self.assertIn("销售额", question)
+        self.assertIn("净销售额", question)
+        self.assertIn("请回复指标名称", question)
+
+    def test_account_alias_overrides_a_builtin_alias_for_another_metric(self):
+        result = retrieve_business_context(
+            "最近30天的GP是多少？",
+            account_aliases={"sales_amount": ["GP"]},
+        )
+        self.assertEqual(result["matched_concept_ids"], ["date", "sales_amount"])
+        self.assertFalse(result["alias_collisions"])
+        gp_matches = [item for item in result["matched_terms"] if item["term"] == "GP"]
+        self.assertEqual(gp_matches, [{"term": "GP", "concept_id": "sales_amount", "source": "account_alias"}])
+
+    def test_sql_planner_receives_the_account_alias_resolution(self):
+        import json
+        question = "最近30天的GP是多少？"
+        vocabulary = retrieve_business_context(question, account_aliases={"sales_amount": ["GP"]})
+        planned = {
+            "status": "query", "metric_ids": ["sales_amount"],
+            "time_range": {"kind": "last_n_days", "days": 30},
+            "comparison": "none", "filters": [], "group_by": [], "sort": None,
+            "limit": 10, "request_detail": False, "chart_type": "metric",
+            "clarifying_question": None, "reason": None,
+        }
+        with patch("app.analysis_service._call_model", return_value=json.dumps(planned)) as model_call:
+            plan = _make_plan(
+                question, None, {}, {key: key for key in SQL_DEMO_PROFILE["dimensions"]}, [],
+                account_aliases={"sales_amount": ["GP"]}, question_vocabulary=vocabulary,
+                sql_mode=True, sql_source_profile=SQL_DEMO_PROFILE,
+            )
+        self.assertEqual(plan.metric_ids, ["sales_amount"])
+        prompt_context = model_call.call_args.args[1]["dataset_and_allowed_semantics"]
+        self.assertEqual(prompt_context["question_vocabulary"]["matched_concept_ids"], ["date", "sales_amount"])
+
+    def test_definition_question_about_account_alias_does_not_become_data_query(self):
+        account_aliases = {"sales_amount": ["GP"]}
+        dimensions = {key: key for key in SQL_DEMO_PROFILE["dimensions"]}
+        for question in ("GP是什么", "什么是GP", "GP什么意思", "GP的口径是什么", "GP怎么算"):
+            vocabulary = retrieve_business_context(question, account_aliases=account_aliases)
+            with self.subTest(question=question), patch("app.analysis_service._call_model") as model_call:
+                plan = _make_plan(
+                    question, None, {}, dimensions, [], account_aliases=account_aliases,
+                    question_vocabulary=vocabulary, sql_mode=True, sql_source_profile=SQL_DEMO_PROFILE,
+                )
+            self.assertEqual(plan.status, "unsupported")
+            self.assertIn("GP", plan.reason)
+            self.assertIn("销售额", plan.reason)
+            self.assertIn("没有执行数据查询", plan.reason)
+            model_call.assert_not_called()
+
+    def test_explicit_clarification_resolves_account_ambiguity_once(self):
+        account_ambiguities = [{"term": "测试金额", "concept_ids": ["sales_amount", "net_sales_amount"]}]
+        resolved = resolve_business_clarification(
+            [{"term": "测试金额", "candidate_ids": ["sales_amount", "net_sales_amount"]}],
+            [], "测试金额指的是销售额",
+        )
+        self.assertEqual(resolved, {"测试金额": "sales_amount"})
+        vocabulary = retrieve_business_context(
+            "最近30天的测试金额是多少？ 用户澄清补充：测试金额指的是销售额",
+            account_ambiguities=account_ambiguities,
+            resolved_terms=resolved,
+        )
+        self.assertFalse(vocabulary["ambiguities"])
+        self.assertFalse(vocabulary["alias_collisions"])
+        self.assertIn("sales_amount", vocabulary["matched_concept_ids"])
+        self.assertNotIn("net_sales_amount", vocabulary["matched_concept_ids"])
+        planned = {
+            "status": "query", "metric_ids": ["sales_amount"],
+            "time_range": {"kind": "last_n_days", "days": 30},
+            "comparison": "none", "filters": [], "group_by": [], "sort": None,
+            "limit": 10, "request_detail": False, "chart_type": "metric",
+            "clarifying_question": None, "reason": None,
+        }
+        with patch("app.analysis_service._call_model", return_value=json.dumps(planned)):
+            plan = _make_plan(
+                "最近30天的测试金额是多少？ 用户澄清补充：测试金额指的是销售额",
+                None, {}, {key: key for key in SQL_DEMO_PROFILE["dimensions"]}, [],
+                question_vocabulary=vocabulary, sql_mode=True, sql_source_profile=SQL_DEMO_PROFILE,
+            )
+        self.assertEqual(plan.status, "query")
+        self.assertEqual(plan.metric_ids, ["sales_amount"])
+
+    def test_missing_time_range_asks_before_any_query_executes(self):
+        planned = {
+            "status": "query", "metric_ids": ["sales_amount"],
+            "time_range": {"kind": "all"}, "comparison": "none",
+            "filters": [], "group_by": [], "sort": None, "limit": 10,
+            "request_detail": False, "chart_type": "metric",
+            "clarifying_question": None, "reason": None,
+        }
+        dimensions = {key: key for key in SQL_DEMO_PROFILE["dimensions"]}
+        with patch("app.analysis_service._call_model", return_value=json.dumps(planned)) as model_call:
+            plan = _make_plan(
+                "测试金额是多少？用户澄清补充：测试金额指的是销售额",
+                None, {}, dimensions, [], sql_mode=True, sql_source_profile=SQL_DEMO_PROFILE,
+            )
+        self.assertEqual(plan.status, "clarify")
+        self.assertIn("时间范围", plan.clarifying_question)
+        self.assertIsNone(plan.time_range)
+        model_call.assert_called_once()
+
+    def test_bare_alias_does_not_trigger_numeric_query(self):
+        vocabulary = retrieve_business_context("GP", account_aliases={"sales_amount": ["GP"]})
         with patch("app.analysis_service._call_model") as model_call:
-            ambiguous = _make_plan("本月成交额", dataset, {}, {}, [])
-            unsupported = _make_plan("各品类销量", dataset, {}, {}, [])
+            plan = _make_plan(
+                "GP", None, {}, {key: key for key in SQL_DEMO_PROFILE["dimensions"]}, [],
+                account_aliases={"sales_amount": ["GP"]}, question_vocabulary=vocabulary,
+                sql_mode=True, sql_source_profile=SQL_DEMO_PROFILE,
+            )
+        self.assertEqual(plan.status, "clarify")
+        self.assertIn("含义", plan.clarifying_question)
+        model_call.assert_not_called()
+
+    def test_unclear_clarification_does_not_choose_a_candidate(self):
+        ambiguity = [{"term": "测试金额", "candidate_ids": ["sales_amount", "net_sales_amount"]}]
+        self.assertEqual(resolve_business_clarification(ambiguity, [], "就是测试金额"), {})
+
+    def test_planner_clarifies_or_rejects_before_calling_model(self):
+        dimensions = {key: key for key in SQL_DEMO_PROFILE["dimensions"]}
+        with patch("app.analysis_service._call_model") as model_call:
+            ambiguous = _make_plan("本月成交额", None, {}, dimensions, [], sql_mode=True, sql_source_profile=SQL_DEMO_PROFILE)
+            unsupported = _make_plan("各品类销量", None, {}, dimensions, [], sql_mode=True, sql_source_profile=SQL_DEMO_PROFILE)
         self.assertEqual(ambiguous.status, "clarify")
         self.assertEqual(unsupported.status, "unsupported")
         model_call.assert_not_called()
